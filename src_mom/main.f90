@@ -12,7 +12,7 @@ program mini_haze_main
   double precision, parameter :: amu = 1.66054e-24
 
 
-  integer :: n_eq, n_bin, n_steps, n, u
+  integer :: n_eq, n_bin, n_steps, n, u, u_opac, ierr
   double precision :: temp, p, mu, grav, t_step, nd_atm, rho
   double precision :: F0, mu_z, sig, m0
 
@@ -90,14 +90,20 @@ program mini_haze_main
   tau_decay = 1.0
   tau_form = 100.0
 
-  open(newunit=u,file='mom_test.txt',action='readwrite')
+  open(newunit=u,file='mom_test.txt',status='replace',action='write')
+  open(newunit=u_opac,file='mom_opac_test.txt',status='replace',action='write')
 
   write(u,*) q(:)
+  write(u_opac,'(a)') '# columns: k_ext(1:n_wl), ssa(1:n_wl), g(1:n_wl)'
 
   do n = 1, n_steps
 
     !! Integrate moments
-    call mini_haze_i_dlsode_mom(n_eq, temp, p, mu, grav, VMR_in, t_step, sp_bg, q)
+    call mini_haze_i_dlsode_mom(n_eq, temp, p, mu, grav, VMR_in, t_step, sp_bg, q, ierr)
+    if (ierr /= 0) then
+      print*, 'mini_haze_i_dlsode_mom failed with status: ', ierr
+      !error stop
+    end if
 
     !! Calculate settling velocity for this layer (v_f [cm s-1])
     call mini_haze_vf(temp, p, grav, mu, VMR_in, rho_d, sp_bg, q(1), q(2), v_f)
@@ -122,6 +128,7 @@ program mini_haze_main
     !print*, n*t_step/86400, n, q(:), Prod_in, tau_decay/tau_act + tau_decay/tau_form !* Prod_in
 
     write(u,*) q(:)
+    write(u_opac,*) k_ext(:), ssa(:), g(:)
 
   end do
 

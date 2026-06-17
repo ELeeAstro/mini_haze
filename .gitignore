@@ -38,3 +38,5 @@ notes.f90
 plot_analy.py
 mom_test.txt
 bin_test.txt
+
+__pycache__

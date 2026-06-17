@@ -26,9 +26,14 @@ module mini_haze_opac_mie_mod
   logical :: first_call = .True.
   !$omp threadprivate (first_call)
 
+  integer :: cache_n_dust = 0, cache_n_wl = 0
+  character(len=20), allocatable, dimension(:) :: cache_sp
+  real(dp), allocatable, dimension(:) :: cache_wl
+  !$omp threadprivate (cache_n_dust, cache_n_wl, cache_sp, cache_wl)
+
   public :: opac_mie
   private :: locate, linear_log_interp, m2e, e2m, &
-    & read_nk_tables, read_and_interp_nk_table
+    & read_nk_tables, read_and_interp_nk_table, cache_matches, clear_nk_cache, save_cache_inputs
 
 contains
 
@@ -52,9 +57,11 @@ contains
     complex(dp), dimension(n_dust) :: N_inc, e_inc
 
 
-    if (first_call .eqv. .True.) then
+    if ((first_call .eqv. .True.) .or. (.not. cache_matches(n_dust, sp, n_wl, wl))) then
       p_2_nk = 'nk_tables/'
+      call clear_nk_cache()
       call read_nk_tables(n_dust, sp, n_wl, wl)
+      call save_cache_inputs(n_dust, sp, n_wl, wl)
       first_call = .False.
     end if
 
@@ -120,6 +127,61 @@ contains
     end do
 
   end subroutine opac_mie
+
+  logical function cache_matches(n_dust, sp, n_wl, wl)
+    implicit none
+
+    integer, intent(in) :: n_dust, n_wl
+    character(len=20), dimension(n_dust), intent(in) :: sp
+    real(dp), dimension(n_wl), intent(in) :: wl
+
+    if (first_call .eqv. .True.) then
+      cache_matches = .False.
+    else if ((cache_n_dust /= n_dust) .or. (cache_n_wl /= n_wl)) then
+      cache_matches = .False.
+    else if ((.not. allocated(cache_sp)) .or. (.not. allocated(cache_wl))) then
+      cache_matches = .False.
+    else
+      cache_matches = all(cache_sp == sp) .and. &
+        & all(abs(cache_wl - wl) <= 1.0e-12_dp * max(1.0_dp, abs(wl)))
+    end if
+
+  end function cache_matches
+
+  subroutine clear_nk_cache()
+    implicit none
+
+    integer :: n
+
+    if (allocated(nk)) then
+      do n = 1, size(nk)
+        if (allocated(nk(n)%n)) deallocate(nk(n)%n)
+        if (allocated(nk(n)%k)) deallocate(nk(n)%k)
+      end do
+      deallocate(nk)
+    end if
+
+    if (allocated(cache_sp)) deallocate(cache_sp)
+    if (allocated(cache_wl)) deallocate(cache_wl)
+    cache_n_dust = 0
+    cache_n_wl = 0
+
+  end subroutine clear_nk_cache
+
+  subroutine save_cache_inputs(n_dust, sp, n_wl, wl)
+    implicit none
+
+    integer, intent(in) :: n_dust, n_wl
+    character(len=20), dimension(n_dust), intent(in) :: sp
+    real(dp), dimension(n_wl), intent(in) :: wl
+
+    allocate(cache_sp(n_dust), cache_wl(n_wl))
+    cache_sp(:) = sp(:)
+    cache_wl(:) = wl(:)
+    cache_n_dust = n_dust
+    cache_n_wl = n_wl
+
+  end subroutine save_cache_inputs
 
   ! Small dielectric sphere approximation, small particle limit x << 1
   subroutine rayleigh(x, ri, q_abs, q_sca, q_ext, g)
@@ -249,6 +311,9 @@ contains
       case('Tholin')
         nk(n)%name = sp(n)
         nk(n)%fname = 'Tholin[s].dat'
+      case default
+        print*, 'Haze species data not found: ', trim(sp(n))
+        error stop
       end select
 
       call read_and_interp_nk_table(n, n_wl, wl)

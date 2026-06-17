@@ -58,7 +58,7 @@ module mini_haze_vf_mod
 
     !! Zero velocity if little amount of haze particles
     if (q_0*nd_atm < 1e-10_dp) then
-      v_f = 0.0_dp
+      v_f = 1.0e-30_dp
       return
     end if
 

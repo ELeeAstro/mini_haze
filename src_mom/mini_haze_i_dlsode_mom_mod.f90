@@ -21,7 +21,7 @@ module mini_haze_i_dlsode_mom_mod
   real(dp) :: Prod_in ! Mass mixing ratio production rate of precurser molecules
   real(dp) :: r_mon ! Haze particle monomer size
   real(dp) :: rho_d ! bulk density of haze [g cm-3]
-  real(dp) :: p_deep ! Deep removal pressure level
+  real(dp) :: p_deep ! Deep removal pressure level [Pa]
   real(dp) :: tau_loss ! Deep removal loss timescale
   real(dp) :: tau_decay, tau_act, tau_form ! Precurser timescales
 
@@ -51,7 +51,7 @@ module mini_haze_i_dlsode_mom_mod
 
   contains
 
-  subroutine mini_haze_i_dlsode_mom(n_eq, T_in, P_in, mu_in, grav_in, bg_VMR_in, t_end, sp_bg, q)
+  subroutine mini_haze_i_dlsode_mom(n_eq, T_in, P_in, mu_in, grav_in, bg_VMR_in, t_end, sp_bg, q, ierr)
     implicit none
 
     ! Input variables
@@ -62,8 +62,9 @@ module mini_haze_i_dlsode_mom_mod
 
     ! Input/Output tracer values
     real(dp), dimension(n_eq), intent(inout) :: q
+    integer, intent(out), optional :: ierr
 
-    integer :: ncall
+    integer :: ncall, solver_status
 
     ! Time controls
     real(dp) :: t_now
@@ -78,7 +79,6 @@ module mini_haze_i_dlsode_mom_mod
 
     !! Work variables
     integer :: n_bg
-    real(dp), allocatable, dimension(:) :: VMR_g
 
     !! Alter input values to mini-haze units
     !! (note, some are obvious not not changed in case specific models need different conversion factors)
@@ -89,8 +89,6 @@ module mini_haze_i_dlsode_mom_mod
 
     !! Background gas array
     n_bg = size(bg_VMR_in)
-    allocate(VMR_g(n_bg))
-    VMR_g(:) = bg_VMR_in(:)
 
     !! Change mu_in to mu
     mu = mu_in ! Convert mean molecular weight to mu [g mol-1]
@@ -108,7 +106,7 @@ module mini_haze_i_dlsode_mom_mod
     cT = sqrt((2.0_dp * kb * T) / (mu * amu))
 
     !! Calculate dynamical viscosity for this layer - do square root mixing law from Rosner 2012
-    call eta_construct(n_bg, sp_bg, VMR_g, T, eta)
+    call eta_construct(n_bg, sp_bg, bg_VMR_in, T, eta)
 
     !! Mixture kinematic viscosity
     nu = eta/rho
@@ -166,6 +164,7 @@ module mini_haze_i_dlsode_mom_mod
     call xsetf(1)
 
     ncall = 0
+    solver_status = 0
 
     do while ((t_now < t_end) .and. (ncall < 100))
 
@@ -180,13 +179,17 @@ module mini_haze_i_dlsode_mom_mod
         istate = 2
       else if (istate < -1) then
         print*, 'dlsode: ', istate
+        solver_status = istate
         exit
       end if
 
     end do
 
+    if ((solver_status == 0) .and. (t_now < t_end)) solver_status = -999
+
     !! Give y values to tracers
     q(:) = max(y(:),1e-30_dp)
+    if (present(ierr)) ierr = solver_status
 
     deallocate(y, rwork, iwork)
 
@@ -242,8 +245,9 @@ module mini_haze_i_dlsode_mom_mod
     !! Calculate the coalesence loss rate for the zeroth moment
     call calc_coal(r_h, Kn, vf, f_coal)
 
-    !! Add thermal decomposition loss term if above given pressure level (pa)
-    if (p > p_deep) then
+    !! Add thermal decomposition loss term if above given pressure level.
+    !! p is cgs inside the integrator; p_deep is supplied in Pa.
+    if (p > p_deep * 10.0_dp) then
       f_loss(1) = max(1e-30_dp,N_h/tau_loss)
       f_loss(2) = max(1e-30_dp,rho_h/tau_loss)
     else
