@@ -7,7 +7,7 @@ module mini_haze_opac_mie_mod
 
   real(dp), parameter :: pi = 4.0_dp*atan(1.0_dp) ! value of pi
   real(dp), parameter :: kb = 1.380649e-16_dp
-  real(dp), parameter :: amu = 1.66053906660e-24_dp ! g mol-1 (note, has to be cgs g mol-1 !!!)
+  real(dp), parameter :: amu = 1.66053906892e-24_dp ! g mol-1 (note, has to be cgs g mol-1 !!!)
 
   type nk_table
 
@@ -25,6 +25,9 @@ module mini_haze_opac_mie_mod
 
   logical :: first_call = .True.
   !$omp threadprivate (first_call)
+
+  !! Maximum size parameter for LX-MIE
+  real(dp), parameter :: x_mie_max = 1000.0_dp
 
   integer :: cache_n_dust = 0, cache_n_wl = 0
   character(len=20), allocatable, dimension(:) :: cache_sp
@@ -110,13 +113,11 @@ contains
       if (x < 0.01_dp) then
         !! Use Rayleigh approximation
         call rayleigh(x, N_eff, q_abs, q_sca, q_ext, g)
-      else if (x > 10.0_dp) then
-        !! Use modified anomalous diffraction theory
-        call madt(x, N_eff, q_abs, q_sca, q_ext, g)
       else
         !! Call LX-MIE with negative k value
+        !! Size parameter is limited to x_mie_max
         N_eff = cmplx(real(N_eff,dp),-aimag(N_eff),dp)
-        call lxmie(N_eff, x, q_ext, q_sca, q_abs, g)
+        call lxmie(N_eff, min(x, x_mie_max), q_ext, q_sca, q_abs, g)
       end if
 
       !! Calculate the opacity, abledo and mean cosine angle (asymmetry factor)
@@ -205,64 +206,6 @@ contains
     g = 0.0_dp
 
   end subroutine rayleigh
-
-  subroutine madt(x, ri, q_abs, q_sca, q_ext, g)
-    implicit none
-
-    real(dp), intent(in) :: x
-    complex(dp), intent(in) :: ri
-
-    real(dp), intent(out) :: q_abs, q_sca, q_ext, g
-
-    real(dp) :: n, k, rho, beta, tan_b
-    real(dp) :: C1, C2, eps, q_edge, Cm
-
-    n = real(ri,dp)
-    k = aimag(ri)
-
-    rho = 2.0_dp*x*(n - 1.0_dp)
-    beta = atan(k/(n - 1.0_dp))
-    tan_b = tan(beta)
-
-    if (k < 1.0e-20_dp) then
-      q_sca = 2.0_dp - (4.0_dp/rho)*sin(rho) - (4.0_dp/rho**2)*(cos(rho) - 1.0_dp)
-      q_abs = 0.0_dp
-      q_ext = q_sca
-    else
-      q_ext = 2.0_dp - 4.0_dp * exp(-rho*tan_b)*(cos(beta)/rho)*sin(rho-beta) &
-        & - 4.0_dp*exp(-rho*tan_b)*(cos(beta)/rho)**2*cos(rho-2.0_dp*beta) & 
-        & + 4.0_dp*(cos(beta)/rho)**2*cos(2.0_dp*beta)
-      q_abs = 1.0_dp + 2.0_dp*(exp(-4.0_dp*k*x)/(4.0_dp*k*x)) &
-        & + 2.0_dp*((exp(-4.0_dp*k*x)-1.0_dp)/(4.0_dp*k*x)**2)
-
-      C1 = 0.25_dp * (1.0_dp + exp(-1167.0_dp*k))*(1.0_dp - q_abs)
-
-      eps = 0.25_dp + 0.61_dp*(1.0_dp - exp(-(8.0_dp*pi/3.0_dp)*k))**2
-      C2 = sqrt(2.0_dp*eps*(x/pi))*exp(0.5_dp - eps*(x/pi))*(0.79393_dp*n - 0.6069_dp)
-
-      q_abs = (1.0_dp + C1 + C2)*q_abs 
-
-      q_edge = (1.0_dp - exp(-0.06_dp*x))*x**(-2.0_dp/3.0_dp)
-
-      q_ext = (1.0_dp + 0.5_dp*C2)*q_ext + q_edge
-
-      q_sca = q_ext - q_abs
-
-    end if
-
-    !! Estimate g
-    if (k < 1.0e-20_dp) then
-      Cm = (6.0_dp + 5.0_dp*n**2 + n**4)/(45.0_dp*30.0_dp*n**2)
-    else
-      Cm = (-2.0_dp*k**6+k**4*(13.0_dp-2.0_dp*n**2)+k**2*(2.0_dp*n**4+2.0_dp*n**2-27.0_dp) & 
-        & + 2.0_dp*n**6 + 13.0_dp*n**4 + 27.0_dp*n**2 + 18.0_dp) & 
-        & /(15.0_dp * (4.0_dp*k**4 + 4.0_dp*k**2*(2.0_dp*n**2 - 3.0_dp) + (2.0_dp*n**2 + 3.0_dp)**2))
-    end if
-
-    !! Rayleigh regime, but limit to 0.9 to try get the constant region
-    g = min(Cm * x**2, 0.9_dp)
-
-  end subroutine madt
 
   subroutine read_nk_tables(n_dust, sp, n_wl, wl)
     implicit none

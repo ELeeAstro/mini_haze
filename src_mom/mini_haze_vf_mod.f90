@@ -25,7 +25,7 @@ module mini_haze_vf_mod
   real(dp), parameter :: d_CH4 = 3.758e-8_dp, LJ_CH4 = 148.6_dp * kb, molg_CH4 = 16.0425_dp
   real(dp), parameter :: d_C2H2 = 4.033e-8_dp, LJ_C2H2 = 231.8_dp * kb, molg_C2H2 = 26.0373_dp
   real(dp), parameter :: d_NH3 = 2.900e-8_dp, LJ_NH3 = 558.3_dp * kb, molg_NH3 = 17.03052_dp
-  real(dp), parameter :: d_N2 = 3.798e-8_dp, LJ_N2 = 71.4_dp * kb, molg_N2 = 14.0067_dp
+  real(dp), parameter :: d_N2 = 3.798e-8_dp, LJ_N2 = 71.4_dp * kb, molg_N2 = 28.0134_dp
   real(dp), parameter :: d_HCN = 3.630e-8_dp, LJ_HCN = 569.1_dp * kb, molg_HCN = 27.0253_dp
   real(dp), parameter :: d_He = 2.511e-8_dp, LJ_He = 10.22_dp * kb, molg_He = 4.002602_dp
 
@@ -47,7 +47,9 @@ module mini_haze_vf_mod
     integer :: n_bg
     real(dp) :: T, mu, nd_atm, rho, p, grav, mfp, eta
     real(dp), allocatable, dimension(:) :: VMR_g
-    real(dp) :: m_h, r_h, Kn, beta, vf_s, cT
+    real(dp) :: N_h, rho_h, m_h, r_h, Kn, beta, vf_s
+    real(dp), parameter :: N_h_min = 1.0e-20_dp, rho_h_min = 1.0e-40_dp
+    real(dp), parameter :: q_active = 2.0e-30_dp   ! Minimum q_1 for haze
 
     !! Find the number density of the atmosphere
     T = T_in             ! Convert temperature to K
@@ -55,12 +57,6 @@ module mini_haze_vf_mod
 
     !! Number density [cm-3] of layer
     nd_atm = p/(kb*T)  
-
-    !! Zero velocity if little amount of haze particles
-    if (q_0*nd_atm < 1e-10_dp) then
-      v_f = 1.0e-30_dp
-      return
-    end if
 
     !! Change mu_in to mu
     mu = mu_in ! Convert mean molecular weight to mu [g mol-1]
@@ -71,9 +67,14 @@ module mini_haze_vf_mod
     !! Mass density of layer
     rho = (p*mu*amu)/(kb * T) ! Mass density [g cm-3]
 
-    !! Thermal velocity
-    cT = sqrt((2.0_dp * kb * T) / (mu * amu))
-    
+    !! Zero velocity if little amount of haze particles
+    N_h = q_0*nd_atm
+    rho_h = q_1*rho
+    if ((q_1 <= q_active) .or. (N_h <= N_h_min) .or. (rho_h <= rho_h_min)) then
+      v_f = 0.0_dp
+      return
+    end if
+
     !! Calculate dynamical viscosity for this layer - do square root mixing law from Rosner 2012
     n_bg = size(bg_VMR_in)
     allocate(VMR_g(n_bg))
@@ -85,7 +86,7 @@ module mini_haze_vf_mod
     mfp = (2.0_dp*eta/rho) * sqrt((pi * mu)/(8.0_dp*R_gas*T))
 
     !! Mean mass of particle
-    m_h = (q_1*rho)/(q_0*nd_atm)
+    m_h = rho_h/N_h
 
     !! Mass weighted mean radius of particle
     r_h = max(((3.0_dp*m_h)/(4.0_dp*pi*rho_d))**(third), r_seed)
@@ -94,7 +95,7 @@ module mini_haze_vf_mod
     Kn = mfp/r_h
 
     !! Cunningham slip factor (Jung et al. 2012)
-    beta = 1.0_dp + Kn*(1.165_dp + 0.480_dp * exp(-0.101_dp/Kn))
+    beta = 1.0_dp + Kn*(1.165_dp + 0.480_dp * exp(-1.001_dp/Kn))
 
     !! Settling velocity (Stokes regime)
     vf_s = (2.0_dp * beta * grav * r_h**2 * (rho_d - rho))/(9.0_dp * eta) & 
@@ -206,7 +207,7 @@ module mini_haze_vf_mod
     eta_out = 0.0_dp
     do i = 1, n_bg
       do j = 1, n_bg
-        Eij = ((2.0_dp*sqrt(molg_g(i)*molg_g(j)))/(molg_g(i) + molg_g(j)))**0.375
+        Eij = ((2.0_dp*sqrt(molg_g(i)*molg_g(j)))/(molg_g(i) + molg_g(j)))**0.375_dp
         part = (y(i)*y(j))/(sqrt(eta_g(i)*eta_g(j))) * Eij
         eta_out = eta_out + part
       end do

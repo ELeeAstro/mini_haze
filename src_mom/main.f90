@@ -4,132 +4,251 @@ program mini_haze_main
     & Prod_in, r_mon, rho_d, p_deep, tau_loss, tau_act, tau_decay, tau_form
   use mini_haze_vf_mod, only : mini_haze_vf
   use mini_haze_opac_mie_mod, only : opac_mie
+  use vert_diff_imp_mod, only : vert_diff_imp
+  use vert_adv_csl_mass_mod, only : vert_adv_csl_mass
+  use cli_progress, only : progress_begin, progress_update
   implicit none
 
+  integer, parameter :: dp = REAL64
 
-  double precision, parameter :: pi = 4.0 * atan(1.0)
-  double precision, parameter :: kb = 1.380649e-16
-  double precision, parameter :: amu = 1.66054e-24
+  real(dp), parameter :: pi = 4.0_dp * atan(1.0_dp)
+  real(dp), parameter :: kb = 1.380649e-16_dp
+  real(dp), parameter :: amu = 1.66053906892e-24_dp
 
+  integer :: example
+  integer :: n_eq, n_it, n, i, nlay, nlev, u, u_opac, ierr, nfail
+  real(dp) :: t_step, time, grav, p_top, p_bot
+  real(dp) :: F0, mu_z, sig, m0, del
+  real(dp), allocatable, dimension(:) :: Tl, pl, pe, mu, Kzz, nd_atm, rho, Prod
+  real(dp), allocatable, dimension(:) :: m_h, r_h, r_h_old, q0
+  real(dp), allocatable, dimension(:,:) :: q, vf, VMR
 
-  integer :: n_eq, n_bin, n_steps, n, u, u_opac, ierr
-  double precision :: temp, p, mu, grav, t_step, nd_atm, rho
-  double precision :: F0, mu_z, sig, m0
-
-  double precision :: r_h, m_h, v_f
-  
-  character(len=20) :: sp
+  character(len=20) :: sp(1)
   character(len=20) :: sp_bg(3)
-  double precision ::  VMR_in(3)
-  double precision, allocatable, dimension(:) :: q
 
   integer :: n_wl
-  double precision, allocatable, dimension(:) :: wl_e, wl, k_ext, ssa, g
+  real(dp), allocatable, dimension(:) :: wl_e, wl
+  real(dp), allocatable, dimension(:,:) :: k_ext, ssa, g
 
-  !! Mock atmosphere conditions
-  temp = 950.0! Temperature [K]
-  p = 2e-1 ! Pressure [pa]
-  mu = 2.33 ! mean molecular weight [g mol-1]
-  grav = 10.0 ! Gravity [m s-2]
+  !! Test case: 1 = single layer in time, 2 = 1D column with settling and diffusion
+  example = 1
 
-  n_bin = 2 ! Number of size bins = 2 for moment method
-  n_eq = n_bin + 2 ! Number of size bins + precursor tracers
-  n_steps = int(1e5) ! Number of time steps
- 
-  rho = (p*10.0*mu*amu)/(kb * temp) ! Mass density [g cm-3]
-  nd_atm = (p*10.0)/(kb*temp) ! Number density [cm-3]
+  !! Timestep [s] and number of time steps
+  t_step = 100.0_dp
+  n_it = 100000
 
-  print*, 'nd: ', nd_atm, 'rho: ', rho
-
-  !! Timestep
-  t_step = 100.0
-
-  !! Allocate tracers and fall velocities
+  !! Tracers
   !! q(1) = zeroth moment volume mixing ratio
   !! q(2) = first moment mass mixing ratio
   !! q(3) = Non-activated precursor mass mixing ratio
   !! q(4) = Activated precursor mass mixing ratio
-  allocate(q(n_eq))
-  q(:) = 1.0e-30
+  n_eq = 4
+
+  !! Species of haze (for opacity calculation)
+  sp(1) = 'Tholin'
+
+  !! Send some parameters to the integration module
+  r_mon = 1e-7_dp
+  rho_d = 1.0_dp
+  p_deep = 1e5_dp
+  tau_loss = 1e3_dp
+  tau_act = 100.0_dp
+  tau_decay = 1.0_dp
+  tau_form = 100.0_dp
+
+  !! Mock production rate using Steinrueck et al. (2023)
+  mu_z = 1.0_dp
+  F0 = 1.0e-9_dp
+  sig = 0.25_dp*log(10.0_dp)
+  m0 = 2.0e-6_dp * 1e5_dp
+
+  !! Gravity [m s-2]
+  grav = 10.0_dp
+
+  select case(example)
+  case(1)
+    nlay = 1
+  case(2)
+    nlay = 128
+  case default
+    print*, 'Invalid test case example: ', example
+    stop
+  end select
+  nlev = nlay + 1
+
+  allocate(Tl(nlay), pl(nlay), pe(nlev), mu(nlay), Kzz(nlay), nd_atm(nlay), rho(nlay), Prod(nlay))
+  allocate(m_h(nlay), r_h(nlay), r_h_old(nlay), q0(n_eq), q(nlay,n_eq), vf(nlay,2), VMR(nlay,3))
+
+  !! Pressure grid [pa]
+  if (example == 1) then
+    pl(1) = 2e-1_dp
+    pe(:) = pl(1)
+  else
+    p_top = log10(1e-8_dp * 1e5_dp)
+    p_bot = log10(100.0_dp * 1e5_dp)
+    do i = 1, nlev
+      pe(i) = 10.0_dp**((p_bot-p_top) * real(i-1,dp) / real(nlev-1,dp) + p_top)
+    end do
+    do i = 1, nlay
+      pl(i) = (pe(i+1) - pe(i)) / log(pe(i+1)/pe(i))
+    end do
+  end if
+
+  !! Mock atmosphere conditions - isothermal
+  Tl(:) = 950.0_dp ! Temperature [K]
+  mu(:) = 2.33_dp ! mean molecular weight [g mol-1]
+  Kzz(:) = 1e8_dp ! Eddy diffusion coefficient [cm2 s-1]
+
+  rho(:) = (pl(:)*10.0_dp*mu(:)*amu)/(kb * Tl(:)) ! Mass density [g cm-3]
+  nd_atm(:) = (pl(:)*10.0_dp)/(kb*Tl(:)) ! Number density [cm-3]
 
   !! Assume constant H2, He and H background VMR @ approx solar
   sp_bg = (/'H2','He','H '/)
-  VMR_in(1) = 0.85
-  VMR_in(2) = 0.15
-  VMR_in(3) = 1e-6
+  VMR(:,1) = 0.85_dp
+  VMR(:,2) = 0.15_dp
+  VMR(:,3) = 1e-6_dp
+
+  !! Production rate is a mass mixing ratio per second [s-1]
+  Prod(:) = F0 * grav * mu_z * (1.0_dp/(sqrt(2.0_dp*pi) * pl(:) * sig)) &
+    & * exp(-(log(pl(:)/m0)**2)/(2.0_dp*sig**2))
 
   !! Setup wavelength grid for opacity calculations
   n_wl = 11
-  allocate(wl_e(n_wl+1), wl(n_wl), k_ext(n_wl), ssa(n_wl), g(n_wl))
+  allocate(wl_e(n_wl+1), wl(n_wl), k_ext(nlay,n_wl), ssa(nlay,n_wl), g(nlay,n_wl))
+  wl_e = (/0.260_dp, 0.420_dp, 0.610_dp, 0.850_dp, 1.320_dp, 2.020_dp,2.500_dp,3.500_dp,4.400_dp,8.70_dp,20.00_dp,324.68_dp /)
+  wl(:) = (wl_e(2:n_wl+1) +  wl_e(1:n_wl))/ 2.0_dp
 
-  !! Wavelengths to calculate opacity
-  wl_e = (/0.260, 0.420, 0.610, 0.850, 1.320, 2.020,2.500,3.500,4.400,8.70,20.00,324.68 /)
-  wl(:) = (wl_e(2:n_wl+1) +  wl_e(1:n_wl))/ 2.0
+  !! Initial and lower boundary conditions
+  q(:,:) = 1.0e-30_dp
+  q0(:) = 1.0e-30_dp
 
-  !! Set up a mock production rate using Steinrueck et al. (2023)
-  mu_z = 1.0
-  F0 = 1.0e-9
-  sig = 0.25*log(10.0)
-  m0 = 2.0e-6 * 1e5
+  time = 0.0_dp
+  nfail = 0
+  r_h_old(:) = r_mon * 1e4_dp
 
-  !! Production rate is dimensionless and is a mass mixing ratio
-  Prod_in = F0 * grav * mu_z * (1.0/(sqrt(2.0*pi) * p * sig)) &
-    & * exp(-(log(p/m0)**2)/(2.0*sig**2))
+  call progress_begin()
 
-  print*, Prod_in
+  select case(example)
 
-  !! Species of haze (for opacity calculation)
-  sp = 'Tholin'
+  case(1)
 
-  !! Send some parameters to the integration module
-  r_mon = 1e-7
-  rho_d = 1.0
-  p_deep = 1e5
-  tau_loss = 1e3
-  tau_act = 100.0
-  tau_decay = 1.0
-  tau_form = 100.0
+    open(newunit=u,file='mom_test.txt',status='replace',action='write')
+    open(newunit=u_opac,file='mom_opac_test.txt',status='replace',action='write')
 
-  open(newunit=u,file='mom_test.txt',status='replace',action='write')
-  open(newunit=u_opac,file='mom_opac_test.txt',status='replace',action='write')
+    write(u,*) q(1,:)
+    write(u_opac,'(a)') '# columns: k_ext(1:n_wl), ssa(1:n_wl), g(1:n_wl)'
 
-  write(u,*) q(:)
-  write(u_opac,'(a)') '# columns: k_ext(1:n_wl), ssa(1:n_wl), g(1:n_wl)'
+    Prod_in = Prod(1)
 
-  do n = 1, n_steps
+    do n = 1, n_it
 
-    !! Integrate moments
-    call mini_haze_i_dlsode_mom(n_eq, temp, p, mu, grav, VMR_in, t_step, sp_bg, q, ierr)
-    if (ierr /= 0) then
-      print*, 'mini_haze_i_dlsode_mom failed with status: ', ierr
-      !error stop
-    end if
+      !! Integrate moments
+      call mini_haze_i_dlsode_mom(n_eq, Tl(1), pl(1), mu(1), grav, VMR(1,:), t_step, sp_bg, q(1,:), ierr)
+      if (ierr /= 0) nfail = nfail + 1
 
-    !! Calculate settling velocity for this layer (v_f [cm s-1])
-    call mini_haze_vf(temp, p, grav, mu, VMR_in, rho_d, sp_bg, q(1), q(2), v_f)
+      !! Calculate settling velocity for this layer (v_f [cm s-1])
+      call mini_haze_vf(Tl(1), pl(1), grav, mu(1), VMR(1,:), rho_d, sp_bg, q(1,1), q(1,2), vf(1,1))
 
-    !! Calculate the opacity at the wavelength grid
-    call opac_mie(1, sp, temp, mu, p, q(1), q(2), rho_d, n_wl, wl, k_ext, ssa, g)
+      !! Calculate the opacity at the wavelength grid
+      call opac_mie(1, sp, Tl(1), mu(1), pl(1), q(1,1), q(1,2), rho_d, n_wl, wl, k_ext(1,:), ssa(1,:), g(1,:))
 
-    !! Mean mass [g]
-    m_h = (q(2)*rho)/(q(1)*nd_atm)
+      call mean_size()
+      del = maxval(abs(r_h_old(:) - r_h(:))/r_h_old(:))/t_step
+      r_h_old(:) = r_h(:)
 
-    !! Mean radius [cm]
-    r_h = ((3.0*m_h)/(4.0*pi*rho_d))**(1.0/3.0)
+      time = time + t_step
+      call progress_update(n, n_it, time, del, width=100)
 
-    ! Shut off production after 1 timestep
-    !Prod_in = 0.0
+      write(u,*) q(1,:)
+      write(u_opac,*) k_ext(1,:), ssa(1,:), g(1,:)
 
-    print*, n*t_step/86400.0
-    print*, 'q', n, q(:), v_f
-    print*, 'r', n, m_h, r_h * 1e4
-    print*, 'o', n, k_ext(1), ssa(1), g(1), k_ext(n_wl), ssa(n_wl), g(n_wl)
+    end do
 
-    !print*, n*t_step/86400, n, q(:), Prod_in, tau_decay/tau_act + tau_decay/tau_form !* Prod_in
+    close(u)
+    close(u_opac)
 
-    write(u,*) q(:)
-    write(u_opac,*) k_ext(:), ssa(:), g(:)
+  case(2)
 
-  end do
+    do n = 1, n_it
+
+      !! Half step of settling and diffusion
+      call settle(t_step/2.0_dp)
+      call vert_diff_imp(nlay, nlev, t_step/2.0_dp, mu, grav, Tl, pl, pe, Kzz, n_eq, q, q0)
+
+      !! The haze parameters are threadprivate, so copy them to each thread
+      !$omp parallel do default(shared), private(i, ierr), schedule(dynamic), reduction(+:nfail), &
+      !$omp& copyin(r_mon, rho_d, p_deep, tau_loss, tau_act, tau_decay, tau_form)
+      do i = 1, nlay
+        Prod_in = Prod(i)
+        call mini_haze_i_dlsode_mom(n_eq, Tl(i), pl(i), mu(i), grav, VMR(i,:), t_step, sp_bg, q(i,:), ierr)
+        if (ierr /= 0) nfail = nfail + 1
+      end do
+      !$omp end parallel do
+
+      !! Half step of diffusion and settling
+      call vert_diff_imp(nlay, nlev, t_step/2.0_dp, mu, grav, Tl, pl, pe, Kzz, n_eq, q, q0)
+      call settle(t_step/2.0_dp)
+
+      q(:,:) = max(q(:,:), 1e-30_dp)
+
+      call mean_size()
+      del = maxval(abs(r_h_old(:) - r_h(:))/r_h_old(:))/t_step
+      r_h_old(:) = r_h(:)
+
+      time = time + t_step
+      call progress_update(n, n_it, time, del, width=100)
+
+    end do
+
+    !! Opacity of the final state
+    do i = 1, nlay
+      call opac_mie(1, sp, Tl(i), mu(i), pl(i), q(i,1), q(i,2), rho_d, n_wl, wl, k_ext(i,:), ssa(i,:), g(i,:))
+    end do
+
+    open(newunit=u,file='mom_column.txt',status='replace',action='write')
+    open(newunit=u_opac,file='mom_column_opac.txt',status='replace',action='write')
+    write(u,'(a)') '# columns: time [s], T [K], p [pa], mu [g mol-1], q(1:4), N_h [cm-3], r_h [um], v_f [cm s-1]'
+    write(u_opac,*) wl(:)
+    do i = 1, nlay
+      write(u,*) time, Tl(i), pl(i), mu(i), q(i,:), q(i,1)*nd_atm(i), r_h(i), vf(i,1)
+      write(u_opac,*) pl(i), k_ext(i,:), ssa(i,:), g(i,:)
+    end do
+    close(u)
+    close(u_opac)
+
+  end select
+
+  print*, ''
+  print*, 'Incomplete integrations: ', nfail
+
+contains
+
+  !! Settling of the two moments, the precursors are gas
+  subroutine settle(dt)
+    implicit none
+
+    real(dp), intent(in) :: dt
+
+    integer :: j
+
+    !$omp parallel do default(shared), private(j), schedule(dynamic), copyin(rho_d)
+    do j = 1, nlay
+      call mini_haze_vf(Tl(j), pl(j), grav, mu(j), VMR(j,:), rho_d, sp_bg, q(j,1), q(j,2), vf(j,1))
+      vf(j,2) = vf(j,1)
+    end do
+    !$omp end parallel do
+
+    call vert_adv_csl_mass(nlay, nlev, dt, mu, grav, Tl, pl, pe, vf, 2, q(:,1:2))
+
+  end subroutine settle
+
+  !! Mean mass [g] and radius [um]
+  subroutine mean_size()
+    implicit none
+
+    m_h(:) = max((q(:,2)*rho(:))/(q(:,1)*nd_atm(:)), 4.0_dp/3.0_dp*pi*r_mon**3*rho_d)
+    r_h(:) = ((3.0_dp*m_h(:))/(4.0_dp*pi*rho_d))**(1.0_dp/3.0_dp) * 1e4_dp
+
+  end subroutine mean_size
 
 end program mini_haze_main

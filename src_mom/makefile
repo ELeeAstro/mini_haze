@@ -5,13 +5,16 @@ F90 = gfortran
 F90LINKER = $(F90)
 
 # Default build type is release
-FFLAGS = -O3 -pipe# Default release flags
+FFLAGS = -O3 -pipe -fopenmp -fstack-arrays # Default release flags
 
 # Debugging flags
-DEBUG_FLAGS = -Og -g -pipe -Wall -Wextra -fbacktrace -fcheck=all -ffpe-trap=invalid,zero,overflow
+DEBUG_FLAGS = -Og -g -pipe -fopenmp -Wall -Wextra -fbacktrace -fcheck=all -ffpe-trap=invalid,zero,overflow
 
 # Source files (mix of .f and .f90 files)
 SRCS_F90 = \
+	cli_progress_mod.f90 \
+	vert_diff_imp_mod.f90 \
+	vert_adv_csl_mass_mod.f90 \
 	lxmie_mod.f90 \
 	mini_haze_i_dlsode_mom_mod.f90 \
 	mini_haze_vf_mod.f90 \

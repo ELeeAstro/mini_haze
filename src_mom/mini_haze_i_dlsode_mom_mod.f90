@@ -42,12 +42,18 @@ module mini_haze_i_dlsode_mom_mod
   real(dp), parameter :: d_CH4 = 3.758e-8_dp, LJ_CH4 = 148.6_dp * kb, molg_CH4 = 16.0425_dp
   real(dp), parameter :: d_C2H2 = 4.033e-8_dp, LJ_C2H2 = 231.8_dp * kb, molg_C2H2 = 26.0373_dp
   real(dp), parameter :: d_NH3 = 2.900e-8_dp, LJ_NH3 = 558.3_dp * kb, molg_NH3 = 17.03052_dp
-  real(dp), parameter :: d_N2 = 3.798e-8_dp, LJ_N2 = 71.4_dp * kb, molg_N2 = 14.0067_dp
+  real(dp), parameter :: d_N2 = 3.798e-8_dp, LJ_N2 = 71.4_dp * kb, molg_N2 = 28.0134_dp
   real(dp), parameter :: d_HCN = 3.630e-8_dp, LJ_HCN = 569.1_dp * kb, molg_HCN = 27.0253_dp
   real(dp), parameter :: d_He = 2.511e-8_dp, LJ_He = 10.22_dp * kb, molg_He = 4.002602_dp
 
+  !! Knudsen number range of the collision efficiency transition
+  real(dp), parameter :: coal_Kn_lo = 0.5_dp, coal_Kn_hi = 2.0_dp
+
+  !! DLSODE message flag, shared between threads
+  logical :: dlsode_msg_set = .False.
+
   public :: mini_haze_i_dlsode_mom, RHS_mom, jac_dum
-  private :: calc_coal, calc_coag, find_production_rate, eta_construct
+  private :: calc_coal, calc_coag, find_production_rate, eta_construct, coal_eff, smootherstep, slip_A
 
   contains
 
@@ -64,7 +70,8 @@ module mini_haze_i_dlsode_mom_mod
     real(dp), dimension(n_eq), intent(inout) :: q
     integer, intent(out), optional :: ierr
 
-    integer :: ncall, solver_status
+    integer :: ncall, nfail, solver_status
+    integer, parameter :: max_restart = 3
 
     ! Time controls
     real(dp) :: t_now
@@ -148,7 +155,7 @@ module mini_haze_i_dlsode_mom_mod
     rwork(6) = 0.0_dp       ! Maximum timestep
 
     iwork(5) = 0               ! Max order required
-    iwork(6) = 100000               ! Max number of internal steps
+    iwork(6) = 1000000               ! Max number of internal steps
     iwork(7) = 1                ! Number of error messages
 
 
@@ -161,11 +168,18 @@ module mini_haze_i_dlsode_mom_mod
 
     ! Set the printing flag
     ! 0 = no printing, 1 = printing
-    call xsetf(1)
+    !$omp critical (mini_haze_xsetf)
+    if (.not. dlsode_msg_set) then
+      call xsetf(0)
+      dlsode_msg_set = .True.
+    end if
+    !$omp end critical (mini_haze_xsetf)
 
     ncall = 0
+    nfail = 0
     solver_status = 0
 
+    !! Integrate to t_end, restarting from the last good state if DLSODE fails
     do while ((t_now < t_end) .and. (ncall < 100))
 
       call DLSODE (RHS_mom, n_eq, y, t_now, t_end, itol, rtol, atol, itask, &
@@ -173,19 +187,23 @@ module mini_haze_i_dlsode_mom_mod
 
       ncall = ncall + 1
 
-      if (mod(ncall,50) == 0) then
-        istate = 1
-      else  if (istate == -1) then
+      if (istate == -1) then
         istate = 2
-      else if (istate < -1) then
-        print*, 'dlsode: ', istate
+      else if (istate < 0) then
         solver_status = istate
-        exit
+        nfail = nfail + 1
+        if ((istate == -3) .or. (nfail > max_restart)) exit
+        istate = 1
       end if
 
     end do
 
-    if ((solver_status == 0) .and. (t_now < t_end)) solver_status = -999
+    if (t_now >= t_end) then
+      solver_status = 0
+    else
+      if (solver_status == 0) solver_status = -999
+      print*, 'dlsode: incomplete integration (status, p [Pa], t, t_end): ', solver_status, P_in, t_now, t_end
+    end if
 
     !! Give y values to tracers
     q(:) = max(y(:),1e-30_dp)
@@ -200,23 +218,26 @@ module mini_haze_i_dlsode_mom_mod
 
     integer, intent(in) :: n_eq
     real(dp), intent(inout) :: time
-    real(dp), dimension(n_eq), intent(inout) :: y
-    real(dp), dimension(n_eq), intent(inout) :: f
+    real(dp), dimension(n_eq), intent(in) :: y
+    real(dp), dimension(n_eq), intent(out) :: f
 
     real(dp) :: N_h, rho_h
     real(dp) :: f_coal, f_coag
     real(dp) :: f_act, f_decay_pre, f_decay_act, f_form
     real(dp), dimension(2) :: f_loss
-    real(dp), dimension(n_eq) ::  f_prod
+    real(dp), dimension(n_eq) ::  f_prod, y_eval
     real(dp) :: m_h, r_h, Kn, beta, vf, vf_s
 
     !! In this routine, you calculate the new fluxes (f) for each moment
     !! The values of each moment (y) are typically kept constant
     !! Basically, you solve for the RHS of the ODE for each moment
 
+    !! Limit y values
+    y_eval(:) = max(y(:),1e-30_dp)
+
     !! Convert y to real numbers to calculate f
-    N_h = y(1)*nd_atm ! Convert to real number density
-    rho_h = y(2)*rho   ! Convert to real mass density
+    N_h = y_eval(1)*nd_atm ! Convert to real number density
+    rho_h = y_eval(2)*rho   ! Convert to real mass density
 
     !! Find the RHS of the ODE for each moment
 
@@ -231,7 +252,7 @@ module mini_haze_i_dlsode_mom_mod
     !! Knudsen number
     Kn = mfp/r_h
     !! Cunningham slip factor (Jung et al. 2012)
-    beta = 1.0_dp + Kn*(1.165_dp + 0.480_dp * exp(-0.101_dp/Kn))
+    beta = 1.0_dp + Kn*slip_A(Kn)
 
     !! Settling velocity (Stokes regime)
     vf_s = (2.0_dp * beta * grav * r_h**2 * (rho_d - rho))/(9.0_dp * eta) & 
@@ -248,18 +269,18 @@ module mini_haze_i_dlsode_mom_mod
     !! Add thermal decomposition loss term if above given pressure level.
     !! p is cgs inside the integrator; p_deep is supplied in Pa.
     if (p > p_deep * 10.0_dp) then
-      f_loss(1) = max(1e-30_dp,N_h/tau_loss)
-      f_loss(2) = max(1e-30_dp,rho_h/tau_loss)
+      f_loss(1) = N_h/tau_loss
+      f_loss(2) = rho_h/tau_loss
     else
       f_loss(1) = 0.0_dp
       f_loss(2) = 0.0_dp
     end if
 
     !! Calculate precursor and activated molecules rates
-    f_act = y(3)/tau_act
-    f_decay_pre = y(3)/tau_decay
-    f_decay_act = y(4)/tau_decay
-    f_form = y(4)/tau_form
+    f_act = y_eval(3)/tau_act
+    f_decay_pre = y_eval(3)/tau_decay
+    f_decay_act = y_eval(4)/tau_decay
+    f_form = y_eval(4)/tau_form
 
     !! Add a production rate source term for each moment and precursor activation
     call find_production_rate(n_eq, f_prod, f_form)
@@ -273,7 +294,6 @@ module mini_haze_i_dlsode_mom_mod
     !! Convert f to ratios
     f(1) = f(1)/nd_atm
     f(2) = f(2)/rho
-      
 
     !print*, 'y', time, y(:), ((3.0_dp*y(2)/y(1))/(4.0_dp*pi*rho_d))**(1.0_dp/3.0_dp) * 1e4_dp
     !print*, 'f', f(:), f_prod(:)
@@ -287,7 +307,7 @@ module mini_haze_i_dlsode_mom_mod
 
     real(dp), intent(in) :: m_h, r_h, beta
 
-    real(dp), intent(inout) :: f_coag
+    real(dp), intent(out) :: f_coag
 
     real(dp) :: phi, D_r, V_r, Knd
 
@@ -319,19 +339,38 @@ module mini_haze_i_dlsode_mom_mod
     d_vf = eps * vf
 
     !! Calculate E
-    if (Kn >= 1.0_dp) then
-      !! E = 1 when Kn > 1
-      E = 1.0_dp
-    else
-      !! Calculate Stokes number
-      Stk = (vf * d_vf)/(grav * r_h)
-      E = max(0.0_dp,1.0_dp - 0.42_dp*Stk**(-0.75_dp))
-    end if
+    Stk = (vf * d_vf)/(grav * r_h)
+    E = coal_eff(Kn, Stk)
 
     !! Coalesence flux (Zeroth moment) [cm3 s-1]
     f_coal = -2.0_dp*pi*r_h**2*d_vf*E
 
   end subroutine calc_coal
+
+  !! Gravitational collision efficiency
+  pure elemental real(dp) function coal_eff(Kn, Stk) result(E)
+    implicit none
+    real(dp), intent(in) :: Kn, Stk
+    real(dp) :: w
+    w = smootherstep(log(Kn/coal_Kn_lo)/log(coal_Kn_hi/coal_Kn_lo))
+    E = w + (1.0_dp - w)*max(0.0_dp, 1.0_dp - 0.42_dp*max(Stk, 1.0e-300_dp)**(-0.75_dp))
+  end function coal_eff
+
+  pure elemental real(dp) function smootherstep(x) result(w)
+    !! Smooth step from 0 to 1
+    implicit none
+    real(dp), intent(in) :: x
+    real(dp) :: t
+    t = min(1.0_dp, max(0.0_dp, x))
+    w = t**3 * (10.0_dp - 15.0_dp*t + 6.0_dp*t**2)
+  end function smootherstep
+
+  !! Cunningham slip coefficient (Jung et al. 2012), beta = 1 + A*Kn
+  elemental real(dp) function slip_A(Kn)
+    implicit none
+    real(dp), intent(in) :: Kn
+    slip_A = 1.165_dp + 0.480_dp*exp(-1.001_dp/max(Kn, 1.0e-30_dp))
+  end function slip_A
 
   !! Monomer production rates from mass mixing ratio rate passed into module
   subroutine find_production_rate(n_eq, f_prod, f_form)
@@ -457,7 +496,7 @@ module mini_haze_i_dlsode_mom_mod
     eta_out = 0.0_dp
     do i = 1, n_bg
       do j = 1, n_bg
-        Eij = ((2.0_dp*sqrt(molg_g(i)*molg_g(j)))/(molg_g(i) + molg_g(j)))**0.375
+        Eij = ((2.0_dp*sqrt(molg_g(i)*molg_g(j)))/(molg_g(i) + molg_g(j)))**0.375_dp
         part = (y(i)*y(j))/(sqrt(eta_g(i)*eta_g(j))) * Eij
         eta_out = eta_out + part
       end do

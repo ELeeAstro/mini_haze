@@ -40,3 +40,7 @@ mom_test.txt
 bin_test.txt
 
 __pycache__
+/mini_haze
+mom_opac_test.txt
+mom_column.txt
+mom_column_opac.txt
