@@ -332,7 +332,7 @@ module mini_haze_i_dlsode_mom_mod
 
     real(dp), intent(out) :: f_coal
 
-    real(dp) :: d_vf,  Stk, E
+    real(dp) :: d_vf,  Stk, Re, E
     real(dp), parameter :: eps = 0.5_dp
 
     !! Estimate differential velocity
@@ -340,20 +340,25 @@ module mini_haze_i_dlsode_mom_mod
 
     !! Calculate E
     Stk = (vf * d_vf)/(grav * r_h)
-    E = coal_eff(Kn, Stk)
+    Re = 2.0_dp*r_h*vf*rho/eta
+    E = coal_eff(Kn, Stk, Re)
 
     !! Coalesence flux (Zeroth moment) [cm3 s-1]
     f_coal = -2.0_dp*pi*r_h**2*d_vf*E
 
   end subroutine calc_coal
 
-  !! Gravitational collision efficiency
-  pure elemental real(dp) function coal_eff(Kn, Stk) result(E)
+  !! Gravitational collision efficiency (Vallee et al. 2018)
+  pure elemental real(dp) function coal_eff(Kn, Stk, Re) result(E)
+    !! Re = Reynolds number of the collector (diameter)
     implicit none
-    real(dp), intent(in) :: Kn, Stk
-    real(dp) :: w
+    real(dp), intent(in) :: Kn, Stk, Re
+    real(dp) :: w, lRe, Stk_c
+    !! Critical Stokes number (Slinn 1983)
+    lRe = log(1.0_dp + 0.5_dp*Re)
+    Stk_c = (1.2_dp + lRe/12.0_dp)/(1.0_dp + lRe)
     w = smootherstep(log(Kn/coal_Kn_lo)/log(coal_Kn_hi/coal_Kn_lo))
-    E = w + (1.0_dp - w)*max(0.0_dp, 1.0_dp - 0.42_dp*max(Stk, 1.0e-300_dp)**(-0.75_dp))
+    E = w + (1.0_dp - w)*max(0.0_dp, (Stk - Stk_c)/(Stk + 2.0_dp*Stk_c))
   end function coal_eff
 
   pure elemental real(dp) function smootherstep(x) result(w)
