@@ -11,15 +11,25 @@ The code is under active development, expect bug fixes, improvements and updates
 | `src_mom` | monodisperse, two moments | 2 haze moments + 2 precursors | recommended |
 | `src_bin` | size bins | bins + 2 precursors | unfinished, does not compile yet |
 
-Processes in `src_mom`:
+[AGENTS.md](AGENTS.md) is a guide for LLM coding agents, with the theory, numerics, coding style and known problems in one place.
 
-- Production: precursor molecules are activated, then form haze monomers. Both precursors are also lost by decay
-- Collisional growth: Brownian coagulation and gravitational coalescence
-- Settling velocity, with slip and Reynolds number corrections
-- Thermal decomposition of the haze at depth (`p > p_deep`)
-- Opacity: Mie theory at the mean particle size
+## Microphysics
 
-Main assumptions: compact spherical particles, all the same size in each layer, and no condensation onto the haze.
+`src_mom` includes:
+
+| Process | Treatment |
+|---|---|
+| Production | precursor molecules are produced at a given rate, activated, then form haze monomers. Both precursors also decay |
+| Coagulation | Brownian, interpolated between the continuum and free molecular limits (Moran 2022) |
+| Coalescence | gravitational, collision efficiency of Vallee et al. (2018) with the critical Stokes number of Slinn (1983) |
+| Settling | Stokes drag with a slip correction (Jung et al. 2012) and a Reynolds number correction |
+| Thermal decomposition | haze is removed at `p > p_deep` on the timescale `tau_loss` |
+| Opacity | Mie theory (LX-MIE, Kitzmann & Heng 2018) at the mean particle size, single scattering albedo limited to 1 - 1e-6 |
+
+- Compact spherical particles, all of the same size in each layer.
+- No condensation onto the haze.
+- The precursors are gas: they diffuse but do not settle.
+- The known limits are listed in [AGENTS.md](AGENTS.md).
 
 ## Requirements
 
@@ -37,7 +47,7 @@ cd ..
 ./mini_haze
 ```
 
-Run from the repository root, as `nk_tables/` and the output files are relative to it. Set `OMP_NUM_THREADS` to choose the number of threads.
+Run from the repository root, as `nk_tables/` and the output files are relative to it. Set `OMP_NUM_THREADS` to choose the number of threads. `make debug` builds with bounds checks and floating point traps.
 
 Choose the test case with `example` at the top of `src_mom/main.f90`, with the time step `t_step` and number of steps `n_it`:
 
@@ -46,7 +56,7 @@ Choose the test case with `example` at the top of `src_mom/main.f90`, with the t
 | 1 (default) | single layer in time | `mom_test.txt`, `mom_opac_test.txt` | `plot_mom_output.py` |
 | 2 | isothermal 1D column with settling and diffusion | `mom_column.txt`, `mom_column_opac.txt` | `plot_mom_column.py` |
 
-The column takes about 6e8 s to reach a steady state, e.g. `t_step = 5000.0_dp` and `n_it = 120000`.
+The column takes about 6e8 s to reach a steady state, e.g. `t_step = 5000.0_dp` and `n_it = 120000`. This takes about 30 s on 8 threads.
 
 ## Coupling to a host model
 
@@ -56,12 +66,16 @@ The scheme works on one layer at a time. The host model transports the tracers a
 use mini_haze_i_dlsode_mom_mod, only : mini_haze_i_dlsode_mom, &
   & Prod_in, r_mon, rho_d, p_deep, tau_loss, tau_act, tau_decay, tau_form
 use mini_haze_vf_mod, only : mini_haze_vf
+use mini_haze_opac_mie_mod, only : opac_mie
 
 ! Settling velocity
 call mini_haze_vf(T, p, grav, mu, VMR, rho_d, sp_bg, q(1), q(2), vf)
 
 ! Microphysics over one time step
 call mini_haze_i_dlsode_mom(4, T, p, mu, grav, VMR, t_step, sp_bg, q, ierr)
+
+! Opacity
+call opac_mie(1, sp, T, mu, p, q(1), q(2), rho_d, n_wl, wl, k_ext, alb, gg)
 ```
 
 | Variable | Meaning | Units |
@@ -75,6 +89,9 @@ call mini_haze_i_dlsode_mom(4, T, p, mu, grav, VMR, t_step, sp_bg, q, ierr)
 | `q(3)`, `q(4)` | precursor and activated precursor mass mixing ratio | g g-1 |
 | `vf` | settling velocity of `q(1)` and `q(2)`, positive downward | cm s-1 |
 | `ierr` | 0 if the integration reached the end of the time step (optional) | |
+| `sp(1)` | haze optical constants, `Tholin`, `Tholin_He22`, `Tholin_He23_300`, `Tholin_He23_400`, `Tholin_CG22_0.625`, `Tholin_CG22_1.0`, `Tholin_CG22_inf`, `Soot_Lavvas` or `S8` | |
+| `wl(:)` | wavelengths | um |
+| `k_ext`, `alb`, `gg` | extinction opacity, single scattering albedo, asymmetry factor | cm2 g-1 of gas, -, - |
 
 Haze parameters, set as module variables before the call:
 
