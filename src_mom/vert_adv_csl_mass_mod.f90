@@ -29,25 +29,12 @@ contains
 
   subroutine vert_adv_csl_mass(nlay, nlev, t_end, mu, grav_in, Tl, pl_in, pe_in, vf, nq, q, &
                           mass_out, mass_clipped, courant_max, ierr)
-    !! Conservative semi-Lagrangian transport for downward settling in the
-    !! hydrostatic column-mass coordinate m=(p-p_top)/g.
-    !!
-    !! The cell-integrated conserved quantity is dm*q, where hydrostatic layer
-    !! mass dm=(p_bottom-p_top)/g is calculated directly from pressure edges.
-    !! Arrival-cell faces are traced backwards through a frozen,
-    !! piecewise-linear mass-flux field W=rho*v.  The old tracer mass between
-    !! adjacent departure faces is remapped using a monotonically limited
-    !! linear reconstruction.
-    !!
-    !! The remap uses the travel-time coordinate dtau = dm/W, with the limiter
-    !! acting on the flux W*q.
-    !!
-    !! The top boundary has zero tracer inflow.  Tracer crossing the bottom
-    !! boundary is removed and, when requested, returned in mass_out.
-    !! mass_out and mass_clipped have column-mass units (dm*q).  vf is in
-    !! cm s-1 and positive velocity points downward.  ierr is zero on success,
-    !! a bit mask of CSLM_WARN_* values for recoverable clipping, or a negative
-    !! CSLM_ERR_* value for a fatal input/remapping error.
+    !! Conservative semi-Lagrangian settling in column mass, m = (p - p_top)/g
+    !! Faces traced back through the mass flux W = rho*v, linear in m
+    !! Remap in travel time dtau = dm/W, MC limiter on W*q
+    !! vf [cm s-1], positive downward
+    !! No inflow at the top, outflow at the bottom returned in mass_out [g cm-2]
+    !! ierr: 0 = success, > 0 = CSLM_WARN_* bits (clipping), < 0 = CSLM_ERR_*
     implicit none
 
     integer, intent(in) :: nlay, nlev, nq
@@ -107,7 +94,7 @@ contains
     pe = 10.0_dp * pe_in            ! Pa -> dyn cm-2
     pl = 10.0_dp * pl_in            ! Pa -> dyn cm-2
 
-    ! Downward hydrostatic column-mass coordinate.  dm has units g cm-2.
+    ! Column mass of each layer [g cm-2]
     do i = 1, nlay
       dm(i) = (pe(i+1) - pe(i))/grav
       rho(i) = pl(i)/((R_GAS/mu(i))*Tl(i))
@@ -140,9 +127,7 @@ contains
 
       if (any(vf(:,n) < 0.0_dp)) status = ior(status, CSLM_WARN_V_CLIPPED)
 
-      ! Interpolate W=rho*v itself.  This is important for Epstein settling:
-      ! when v is proportional to 1/rho, a constant W remains exactly
-      ! constant at every face.
+      ! Interpolate the mass flux W = rho*v to the faces
       wcell = rho*max(0.0_dp, vf(:,n))
       wface(1) = wcell(1)
       do k = 2, nlay
@@ -188,8 +173,7 @@ contains
           end if
           error stop 'vert_adv_csl_mass: negative remapped cell mass'
         end if
-        ! The reconstruction and ordered departure points are positive by
-        ! construction.  max only removes round-off-sized negative values.
+        ! Remove round-off negative values
         cell_mass = max(0.0_dp, cell_mass)
         q_new(i) = cell_mass/dm(i)
         new_mass = new_mass + cell_mass
@@ -210,7 +194,6 @@ contains
 
   end subroutine vert_adv_csl_mass
 
-
   pure function cell_travel_time(dm, w1, w2) result(dtau)
     !! Travel time across a cell with linear W
     implicit none
@@ -225,7 +208,6 @@ contains
       dtau = dm*log(w2/w1)/(w2 - w1)
     end if
   end function cell_travel_time
-
 
   pure subroutine limited_slopes_local(nlay, dtau, fbar, slope)
     !! MC limited slopes of the cell-mean flux
@@ -249,7 +231,6 @@ contains
       slope(i) = sign(min(abs(mc_slope), max(0.0_dp, slope_bound)), mc_slope)
     end do
   end subroutine limited_slopes_local
-
 
   pure function mass_above_departure(iface, dt, nlay, dm, w_top, w_bot, q, &
                                      dtau, fbar, slope, prefix) result(mass)
@@ -296,7 +277,6 @@ contains
     mass = min(prefix(j+1), max(prefix(j), mass))
   end function mass_above_departure
 
-
   pure function minmod3(a, b, c) result(mm)
     implicit none
 
@@ -311,6 +291,5 @@ contains
       mm = 0.0_dp
     end if
   end function minmod3
-
 
 end module vert_adv_csl_mass_mod
