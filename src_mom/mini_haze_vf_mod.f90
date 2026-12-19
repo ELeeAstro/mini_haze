@@ -8,7 +8,7 @@ module mini_haze_vf_mod
   real(dp), parameter :: kb = 1.380649e-16_dp
   real(dp), parameter :: R_gas = 8.31446261815324e7_dp
   real(dp), parameter :: amu = 1.66053906892e-24_dp
-  
+
   real(dp), parameter :: third = 1.0_dp/3.0_dp
   real(dp), parameter :: twothird = 2.0_dp/3.0_dp
 
@@ -47,7 +47,7 @@ module mini_haze_vf_mod
     integer :: n_bg
     real(dp) :: T, mu, nd_atm, rho, p, grav, mfp, eta
     real(dp), allocatable, dimension(:) :: VMR_g
-    real(dp) :: N_h, rho_h, m_h, r_h, Kn, beta, vf_s
+    real(dp) :: N_h, rho_h, m_h, r_h, Kn, beta, delta_rho
     real(dp), parameter :: N_h_min = 1.0e-20_dp, rho_h_min = 1.0e-40_dp
     real(dp), parameter :: q_active = 2.0e-30_dp   ! Minimum q_1 for haze
 
@@ -56,7 +56,7 @@ module mini_haze_vf_mod
     p = P_in * 10.0_dp   ! Convert pascal to dyne cm-2
 
     !! Number density [cm-3] of layer
-    nd_atm = p/(kb*T)  
+    nd_atm = p/(kb*T)
 
     !! Change mu_in to mu
     mu = mu_in ! Convert mean molecular weight to mu [g mol-1]
@@ -67,7 +67,7 @@ module mini_haze_vf_mod
     !! Mass density of layer
     rho = (p*mu*amu)/(kb * T) ! Mass density [g cm-3]
 
-    !! Zero velocity if little amount of haze particles
+    !! Zero velocity if there is little haze
     N_h = q_0*nd_atm
     rho_h = q_1*rho
     if ((q_1 <= q_active) .or. (N_h <= N_h_min) .or. (rho_h <= rho_h_min)) then
@@ -75,7 +75,7 @@ module mini_haze_vf_mod
       return
     end if
 
-    !! Calculate dynamical viscosity for this layer - do square root mixing law from Rosner 2012
+    !! Dynamic viscosity of the layer
     n_bg = size(bg_VMR_in)
     allocate(VMR_g(n_bg))
     VMR_g(:) = bg_VMR_in(:)
@@ -97,17 +97,19 @@ module mini_haze_vf_mod
     !! Cunningham slip factor (Jung et al. 2012)
     beta = 1.0_dp + Kn*(1.165_dp + 0.480_dp * exp(-1.001_dp/Kn))
 
-    !! Settling velocity (Stokes regime)
-    vf_s = (2.0_dp * beta * grav * r_h**2 * (rho_d - rho))/(9.0_dp * eta) & 
+    delta_rho = max(rho_d - rho, 0.0_dp)
+
+    !! Settling velocity with Reynolds number correction
+    v_f = (2.0_dp * beta * grav * r_h**2 * delta_rho)/(9.0_dp * eta) &
      & * (1.0_dp &
-     & + ((0.45_dp*grav*r_h**3*rho*rho_d)/(54.0_dp*eta**2))**(0.4_dp))**(-1.25_dp)
-    v_f = max(1e-30_dp,vf_s)
+     & + ((0.45_dp*grav*r_h**3*rho*delta_rho)/(54.0_dp*eta**2))**(0.4_dp))**(-1.25_dp)
+    v_f = max(v_f, 1.0e-30_dp)
 
     deallocate(VMR_g)
 
   end subroutine mini_haze_vf
 
-  !! eta for background gas
+  !! Dynamic viscosity of the background gas
   subroutine eta_construct(n_bg, sp_bg, VMR_bg, T, eta_out)
     implicit none
 
@@ -117,7 +119,7 @@ module mini_haze_vf_mod
     real(dp), intent(in) :: T
 
     real(dp), intent(out) :: eta_out
-    
+
     integer :: i, j
     real(dp) :: bot, Eij, part
     real(dp), dimension(n_bg) :: y
@@ -171,7 +173,7 @@ module mini_haze_vf_mod
       case('N2')
         d_g(i) = d_N2
         LJ_g(i) = LJ_N2
-        molg_g(i) = molg_N2 
+        molg_g(i) = molg_N2
       case('HCN')
         d_g(i) = d_HCN
         LJ_g(i) = LJ_HCN
@@ -186,10 +188,10 @@ module mini_haze_vf_mod
       end select
 
     end do
-    
-    
+
+
     !! Davidson (1993) mixing rule
-    
+
     !! First calculate each species eta
     do i = 1, n_bg
       eta_g(i) = (5.0_dp/16.0_dp) * (sqrt(pi*(molg_g(i)*amu)*kb*T)/(pi*d_g(i)**2)) &

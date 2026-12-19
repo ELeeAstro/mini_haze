@@ -1,5 +1,6 @@
 module mini_haze_opac_mie_mod
   use, intrinsic :: iso_fortran_env ! Requires fortran 2008
+  use, intrinsic :: ieee_arithmetic, only : ieee_is_finite
   use lxmie_mod, only : lxmie
   implicit none
 
@@ -16,7 +17,7 @@ module mini_haze_opac_mie_mod
 
     real(dp), allocatable, dimension(:) :: n, k
 
-  end type nk_table  
+  end type nk_table
 
   character(len=50) :: p_2_nk
 
@@ -59,7 +60,7 @@ contains
     complex(dp) :: N_eff
     complex(dp), dimension(n_dust) :: N_inc, e_inc
 
-
+    !! Read the nk tables on the first call, or if the species or wavelengths change
     if ((first_call .eqv. .True.) .or. (.not. cache_matches(n_dust, sp, n_wl, wl))) then
       p_2_nk = 'nk_tables/'
       call clear_nk_cache()
@@ -72,6 +73,7 @@ contains
     rho = (P_in * 10.0_dp * mu_in * amu)/(kb * T_in)
     nd_atm = (P_in * 10.0_dp)/(kb * T_in)
 
+    !! If number density is small, the haze opacity will be near zero
     if (q_0*nd_atm < 1e-10_dp) then
       k_ext(:) = 0.0_dp
       alb(:) = 0.0_dp
@@ -82,21 +84,21 @@ contains
     !! Mean mass of particle [g]
     m_c = (q_1*rho)/(q_0*nd_atm)
 
-    !! Mean volume weighted particle size [cm]
+    !! Mass weighted radius of particles [cm]
     amean =  max(((3.0_dp*m_c)/(4.0_dp*pi*rho_d))**(1.0_dp/3.0_dp), 1e-7_dp)
 
-    !! Number density of cloud particles
+    !! Number density of haze particles [cm-3]
     n_d = q_0 * nd_atm
 
-    !! Cross section
+    !! Particle cross-section [cm2]
     xsec = pi * amean**2
-    
+
     !! Mixing fraction of material in grain
     b_mix(:) = 1.0_dp
 
     do l = 1, n_wl
 
-      !! Size parameter 
+      !! Size parameter
       x = (2.0_dp * pi * amean) / (wl(l) * 1e-4_dp)
 
       !! Refractive index
@@ -120,15 +122,20 @@ contains
         call lxmie(N_eff, min(x, x_mie_max), q_ext, q_sca, q_abs, g)
       end if
 
-      !! Calculate the opacity, abledo and mean cosine angle (asymmetry factor)
+      !! Calculate the opacity, albedo and mean cosine angle (asymmetry factor)
       k_ext(l) = (q_ext * xsec * n_d)/rho
-      alb(l) = min(q_sca/q_ext, 0.99_dp)
+      alb(l) = min(q_sca/q_ext, 1.0_dp - 1.0e-6_dp)
       gg(l) = max(g, 0.0_dp)
+
+      if (.not. ieee_is_finite(k_ext(l))) k_ext(l) = 0.0_dp
+      if (.not. ieee_is_finite(alb(l))) alb(l) = 0.0_dp
+      if (.not. ieee_is_finite(gg(l))) gg(l) = 0.0_dp
 
     end do
 
   end subroutine opac_mie
 
+  !! Check that the stored nk tables are for these species and wavelengths
   logical function cache_matches(n_dust, sp, n_wl, wl)
     implicit none
 
@@ -149,6 +156,7 @@ contains
 
   end function cache_matches
 
+  !! Deallocate the stored nk tables
   subroutine clear_nk_cache()
     implicit none
 
@@ -169,6 +177,7 @@ contains
 
   end subroutine clear_nk_cache
 
+  !! Store the species and wavelengths of the nk tables
   subroutine save_cache_inputs(n_dust, sp, n_wl, wl)
     implicit none
 
@@ -229,7 +238,7 @@ contains
         nk(n)%fname = 'C[s].dat'
       case('S8')
         nk(n)%name = sp(n)
-        nk(n)%fname = 'S8[s].dat'  
+        nk(n)%fname = 'S8[s].dat'
       case('Soot_Lavvas')
         nk(n)%name = sp(n)
         nk(n)%fname = 'Soot_Lavvas[s].dat'
@@ -238,7 +247,7 @@ contains
         nk(n)%fname = 'Tholin_CG22_0.625[s].dat'
       case('Tholin_CG22_1.0')
         nk(n)%name = sp(n)
-        nk(n)%fname = 'Tholin_CG22_1.0[s].dat' 
+        nk(n)%fname = 'Tholin_CG22_1.0[s].dat'
       case('Tholin_CG22_inf')
         nk(n)%name = sp(n)
         nk(n)%fname = 'Tholin_CG22_inf[s].dat'
@@ -368,7 +377,7 @@ contains
     eimag = 2.0_dp * n * k
     m2e = cmplx(ereal,eimag,dp)
 
-  end function m2e  
+  end function m2e
 
   ! Perform linear interpolation in log10 space
   subroutine linear_log_interp(xval, x1, x2, y1, y2, yval)

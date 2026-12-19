@@ -38,23 +38,23 @@ program mini_haze_main
   n_it = 100000
 
   !! Tracers
-  !! q(1) = zeroth moment volume mixing ratio
-  !! q(2) = first moment mass mixing ratio
-  !! q(3) = Non-activated precursor mass mixing ratio
-  !! q(4) = Activated precursor mass mixing ratio
+  !! q(1) = haze number density / gas number density
+  !! q(2) = haze mass mixing ratio [g g-1]
+  !! q(3) = precursor mass mixing ratio [g g-1]
+  !! q(4) = activated precursor mass mixing ratio [g g-1]
   n_eq = 4
 
   !! Species of haze (for opacity calculation)
   sp(1) = 'Tholin'
 
-  !! Send some parameters to the integration module
-  r_mon = 1e-7_dp
-  rho_d = 1.0_dp
-  p_deep = 1e5_dp
-  tau_loss = 1e3_dp
-  tau_act = 100.0_dp
-  tau_decay = 1.0_dp
-  tau_form = 100.0_dp
+  !! Haze parameters for the integration module
+  r_mon = 1e-7_dp ! [cm]
+  rho_d = 1.0_dp ! [g cm-3]
+  p_deep = 1e5_dp ! [Pa]
+  tau_loss = 1e3_dp ! [s]
+  tau_act = 100.0_dp ! [s]
+  tau_decay = 1.0_dp ! [s]
+  tau_form = 100.0_dp ! [s]
 
   !! Mock production rate using Steinrueck et al. (2023)
   mu_z = 1.0_dp
@@ -79,7 +79,7 @@ program mini_haze_main
   allocate(Tl(nlay), pl(nlay), pe(nlev), mu(nlay), Kzz(nlay), nd_atm(nlay), rho(nlay), Prod(nlay))
   allocate(m_h(nlay), r_h(nlay), r_h_old(nlay), q0(n_eq), q(nlay,n_eq), vf(nlay,2), VMR(nlay,3))
 
-  !! Pressure grid [pa]
+  !! Pressure grid [Pa]
   if (example == 1) then
     pl(1) = 2e-1_dp
     pe(:) = pl(1)
@@ -96,23 +96,23 @@ program mini_haze_main
 
   !! Mock atmosphere conditions - isothermal
   Tl(:) = 950.0_dp ! Temperature [K]
-  mu(:) = 2.33_dp ! mean molecular weight [g mol-1]
+  mu(:) = 2.33_dp ! Mean molecular weight [g mol-1]
   Kzz(:) = 1e8_dp ! Eddy diffusion coefficient [cm2 s-1]
 
   rho(:) = (pl(:)*10.0_dp*mu(:)*amu)/(kb * Tl(:)) ! Mass density [g cm-3]
   nd_atm(:) = (pl(:)*10.0_dp)/(kb*Tl(:)) ! Number density [cm-3]
 
-  !! Assume constant H2, He and H background VMR @ approx solar
+  !! Constant H2, He and H background VMR, approximately solar
   sp_bg = (/'H2','He','H '/)
   VMR(:,1) = 0.85_dp
   VMR(:,2) = 0.15_dp
   VMR(:,3) = 1e-6_dp
 
-  !! Production rate is a mass mixing ratio per second [s-1]
+  !! Production rate of precursors [g g-1 s-1]
   Prod(:) = F0 * grav * mu_z * (1.0_dp/(sqrt(2.0_dp*pi) * pl(:) * sig)) &
     & * exp(-(log(pl(:)/m0)**2)/(2.0_dp*sig**2))
 
-  !! Setup wavelength grid for opacity calculations
+  !! Wavelength grid for the opacity [um]
   n_wl = 11
   allocate(wl_e(n_wl+1), wl(n_wl), k_ext(nlay,n_wl), ssa(nlay,n_wl), g(nlay,n_wl))
   wl_e = (/0.260_dp, 0.420_dp, 0.610_dp, 0.850_dp, 1.320_dp, 2.020_dp,2.500_dp,3.500_dp,4.400_dp,8.70_dp,20.00_dp,324.68_dp /)
@@ -142,14 +142,14 @@ program mini_haze_main
 
     do n = 1, n_it
 
-      !! Integrate moments
+      !! Microphysics over one time step
       call mini_haze_i_dlsode_mom(n_eq, Tl(1), pl(1), mu(1), grav, VMR(1,:), t_step, sp_bg, q(1,:), ierr)
       if (ierr /= 0) nfail = nfail + 1
 
-      !! Calculate settling velocity for this layer (v_f [cm s-1])
+      !! Settling velocity [cm s-1]
       call mini_haze_vf(Tl(1), pl(1), grav, mu(1), VMR(1,:), rho_d, sp_bg, q(1,1), q(1,2), vf(1,1))
 
-      !! Calculate the opacity at the wavelength grid
+      !! Opacity on the wavelength grid
       call opac_mie(1, sp, Tl(1), mu(1), pl(1), q(1,1), q(1,2), rho_d, n_wl, wl, k_ext(1,:), ssa(1,:), g(1,:))
 
       call mean_size()
@@ -189,7 +189,7 @@ program mini_haze_main
       call vert_diff_imp(nlay, nlev, t_step/2.0_dp, mu, grav, Tl, pl, pe, Kzz, n_eq, q, q0)
       call settle(t_step/2.0_dp)
 
-      q(:,:) = max(q(:,:), 1e-30_dp)
+      q(:,:) = max(q(:,:), 1.0e-30_dp)
 
       call mean_size()
       del = maxval(abs(r_h_old(:) - r_h(:))/r_h_old(:))/t_step
@@ -207,7 +207,7 @@ program mini_haze_main
 
     open(newunit=u,file='mom_column.txt',status='replace',action='write')
     open(newunit=u_opac,file='mom_column_opac.txt',status='replace',action='write')
-    write(u,'(a)') '# columns: time [s], T [K], p [pa], mu [g mol-1], q(1:4), N_h [cm-3], r_h [um], v_f [cm s-1]'
+    write(u,'(a)') '# columns: time [s], T [K], p [Pa], mu [g mol-1], q(1:4), N_h [cm-3], r_h [um], v_f [cm s-1]'
     write(u_opac,*) wl(:)
     do i = 1, nlay
       write(u,*) time, Tl(i), pl(i), mu(i), q(i,:), q(i,1)*nd_atm(i), r_h(i), vf(i,1)

@@ -2,7 +2,7 @@ module mini_haze_i_dlsode_mom_mod
   use, intrinsic :: iso_fortran_env ! Requires fortran 2008
   implicit none
 
-  ! Fortran 2008 intrinsic precisions - reccomended if possible
+  ! Fortran 2008 intrinsic precisions - recommended if possible
   !integer, parameter :: sp = REAL32
   integer, parameter :: dp = REAL64
   !integer, parameter :: qp = REAL128
@@ -18,15 +18,15 @@ module mini_haze_i_dlsode_mom_mod
   real(dp) :: T, mu, nd_atm, rho, p, grav
 
   !! Variables needed to be sent in from outside
-  real(dp) :: Prod_in ! Mass mixing ratio production rate of precurser molecules
-  real(dp) :: r_mon ! Haze particle monomer size
+  real(dp) :: Prod_in ! Production rate of precursor molecules [g g-1 s-1]
+  real(dp) :: r_mon ! Haze monomer radius [cm]
   real(dp) :: rho_d ! bulk density of haze [g cm-3]
   real(dp) :: p_deep ! Deep removal pressure level [Pa]
-  real(dp) :: tau_loss ! Deep removal loss timescale
-  real(dp) :: tau_decay, tau_act, tau_form ! Precurser timescales
+  real(dp) :: tau_loss ! Deep removal timescale [s]
+  real(dp) :: tau_decay, tau_act, tau_form ! Precursor timescales [s]
 
-  real(dp) :: V_mon ! Haze particle monomer volume
-  real(dp) :: m_mon ! Haze particle monomer mass
+  real(dp) :: V_mon ! Haze monomer volume [cm3]
+  real(dp) :: m_mon ! Haze monomer mass [g]
 
   real(dp) :: mfp, eta, nu, cT
   !$omp threadprivate(T, mu, nd_atm, rho, p, grav, Prod_in, r_mon, rho_d, p_deep, tau_loss, tau_decay, tau_act, tau_form, V_mon, m_mon, mfp, eta, nu, cT)
@@ -46,8 +46,10 @@ module mini_haze_i_dlsode_mom_mod
   real(dp), parameter :: d_HCN = 3.630e-8_dp, LJ_HCN = 569.1_dp * kb, molg_HCN = 27.0253_dp
   real(dp), parameter :: d_He = 2.511e-8_dp, LJ_He = 10.22_dp * kb, molg_He = 4.002602_dp
 
-  !! Knudsen number range of the collision efficiency transition
+  !! Kn limits for the collision efficiency interpolation
   real(dp), parameter :: coal_Kn_lo = 0.5_dp, coal_Kn_hi = 2.0_dp
+  !! Floor for tracers
+  real(dp), parameter :: tracer_floor = 1.0e-30_dp
 
   !! DLSODE message flag, shared between threads
   logical :: dlsode_msg_set = .False.
@@ -88,7 +90,7 @@ module mini_haze_i_dlsode_mom_mod
     integer :: n_bg
 
     !! Alter input values to mini-haze units
-    !! (note, some are obvious not not changed in case specific models need different conversion factors)
+    !! (note, some are obvious but not changed in case specific models need different conversion factors)
 
     !! Find the number density of the atmosphere
     T = T_in             ! Convert temperature to K
@@ -104,7 +106,7 @@ module mini_haze_i_dlsode_mom_mod
     grav = grav_in * 100.0_dp
 
     !! Number density [cm-3] of layer
-    nd_atm = p/(kb*T)  
+    nd_atm = p/(kb*T)
 
     !! Mass density of layer
     rho = (p*mu*amu)/(kb * T) ! Mass density [g cm-3]
@@ -112,7 +114,7 @@ module mini_haze_i_dlsode_mom_mod
     !! Thermal velocity
     cT = sqrt((2.0_dp * kb * T) / (mu * amu))
 
-    !! Calculate dynamical viscosity for this layer - do square root mixing law from Rosner 2012
+    !! Dynamic viscosity of the layer
     call eta_construct(n_bg, sp_bg, bg_VMR_in, T, eta)
 
     !! Mixture kinematic viscosity
@@ -121,11 +123,11 @@ module mini_haze_i_dlsode_mom_mod
     !! Calculate mean free path for this layer
     mfp = (2.0_dp*eta/rho) * sqrt((pi * mu)/(8.0_dp*R_gas*T))
 
-    !! Haze particle monomer volume
+    !! Haze monomer volume
     V_mon = 4.0_dp/3.0_dp * pi * r_mon**3
 
-    !! Haze particle momomer mass
-    m_mon = rho_d * V_Mon
+    !! Haze monomer mass
+    m_mon = rho_d * V_mon
 
     ! -----------------------------------------
     ! ***  parameters for the DLSODE solver  ***
@@ -145,13 +147,13 @@ module mini_haze_i_dlsode_mom_mod
 
     itol = 1
     rtol = 1.0e-3_dp           ! Relative tolerances for each scalar
-    atol = 1.0e-30_dp               ! Absolute tolerance for each scalar (floor value)
+    atol = 1.0e-30_dp               ! Absolute tolerance for each scalar
 
     rwork(:) = 0.0_dp
     iwork(:) = 0
 
     rwork(1) = 0.0_dp               ! Critical T value (don't integrate past time here)
-    rwork(5) = 0.0_dp              ! Initial starting timestep (start low, will adapt in DVODE)
+    rwork(5) = 0.0_dp              ! Initial starting timestep (start low, will adapt in DLSODE)
     rwork(6) = 0.0_dp       ! Maximum timestep
 
     iwork(5) = 0               ! Max order required
@@ -162,7 +164,7 @@ module mini_haze_i_dlsode_mom_mod
     allocate(y(n_eq))
 
     !! Give tracer values to y
-    y(:) = max(q(:),1e-30_dp)
+    y(:) = max(q(:),tracer_floor)
 
     t_now = 0.0_dp
 
@@ -206,7 +208,7 @@ module mini_haze_i_dlsode_mom_mod
     end if
 
     !! Give y values to tracers
-    q(:) = max(y(:),1e-30_dp)
+    q(:) = max(y(:),tracer_floor)
     if (present(ierr)) ierr = solver_status
 
     deallocate(y, rwork, iwork)
@@ -226,22 +228,18 @@ module mini_haze_i_dlsode_mom_mod
     real(dp) :: f_act, f_decay_pre, f_decay_act, f_form
     real(dp), dimension(2) :: f_loss
     real(dp), dimension(n_eq) ::  f_prod, y_eval
-    real(dp) :: m_h, r_h, Kn, beta, vf, vf_s
+    real(dp) :: m_h, r_h, Kn, beta, vf
 
-    !! In this routine, you calculate the new fluxes (f) for each moment
+    !! In this routine, you calculate the instantaneous new fluxes (f) for each moment
     !! The values of each moment (y) are typically kept constant
     !! Basically, you solve for the RHS of the ODE for each moment
 
     !! Limit y values
-    y_eval(:) = max(y(:),1e-30_dp)
+    y_eval(:) = max(y(:),tracer_floor)
 
-    !! Convert y to real numbers to calculate f
+    !! Convert y to real physical numbers to calculate f
     N_h = y_eval(1)*nd_atm ! Convert to real number density
     rho_h = y_eval(2)*rho   ! Convert to real mass density
-
-    !! Find the RHS of the ODE for each moment
-
-    !! Calculate coagulation and coalesence fluxes
 
     !! Mean mass of particle
     m_h = max(rho_h/N_h, m_mon)
@@ -254,20 +252,19 @@ module mini_haze_i_dlsode_mom_mod
     !! Cunningham slip factor (Jung et al. 2012)
     beta = 1.0_dp + Kn*slip_A(Kn)
 
-    !! Settling velocity (Stokes regime)
-    vf_s = (2.0_dp * beta * grav * r_h**2 * (rho_d - rho))/(9.0_dp * eta) & 
+    !! Settling velocity with Reynolds number correction
+    vf = (2.0_dp * beta * grav * r_h**2 * (rho_d - rho))/(9.0_dp * eta) &
      & * (1.0_dp &
-     & + ((0.45_dp*grav*r_h**3*rho*rho_d)/(54.0_dp*eta**2))**(0.4_dp))**(-1.25_dp)
-    vf = max(1.0e-30_dp,vf_s)
+     & + ((0.45_dp*grav*r_h**3*rho*max(rho_d - rho, 0.0_dp))/(54.0_dp*eta**2))**(0.4_dp))**(-1.25_dp)
+    vf = max(vf, 1.0e-30_dp)
 
-    !! Calculate the coagulation loss rate for the zeroth moment
+    !! Calculate the coagulation rate
     call calc_coag(m_h, r_h, beta, f_coag)
 
-    !! Calculate the coalesence loss rate for the zeroth moment
+    !! Calculate the coalescence rate
     call calc_coal(r_h, Kn, vf, f_coal)
 
-    !! Add thermal decomposition loss term if above given pressure level.
-    !! p is cgs inside the integrator; p_deep is supplied in Pa.
+    !! Thermal decomposition at p > p_deep [Pa]
     if (p > p_deep * 10.0_dp) then
       f_loss(1) = N_h/tau_loss
       f_loss(2) = rho_h/tau_loss
@@ -276,16 +273,16 @@ module mini_haze_i_dlsode_mom_mod
       f_loss(2) = 0.0_dp
     end if
 
-    !! Calculate precursor and activated molecules rates
+    !! Activation, decay and haze formation of the precursors
     f_act = y_eval(3)/tau_act
     f_decay_pre = y_eval(3)/tau_decay
     f_decay_act = y_eval(4)/tau_decay
     f_form = y_eval(4)/tau_form
 
-    !! Add a production rate source term for each moment and precursor activation
+    !! Production of precursors and haze monomers
     call find_production_rate(n_eq, f_prod, f_form)
 
-    !! Calculate final net flux rate for each tracer
+    !! Calculate final net flux rate for each moment and precursor
     f(1) = f_prod(1) + (f_coal + f_coag)*N_h**2 - f_loss(1)
     f(2) = f_prod(2) - f_loss(2)
     f(3) = f_prod(3) - f_act - f_decay_pre
@@ -320,11 +317,11 @@ module mini_haze_i_dlsode_mom_mod
     !! Moran (2022) method using diffusive Knudsen number
     Knd = (8.0_dp*D_r)/(pi*V_r*r_h)
     phi = 1.0_dp/sqrt(1.0_dp + pi**2/8.0_dp * Knd**2)
-    f_coag = (-4.0_dp*kb*T*beta)/(3.0_dp*eta) * phi 
+    f_coag = (-4.0_dp*kb*T*beta)/(3.0_dp*eta) * phi
 
   end subroutine calc_coag
 
-  !! Particle-particle gravitational coalesence
+  !! Particle-particle gravitational coalescence
   subroutine calc_coal(r_h, Kn, vf, f_coal)
     implicit none
 
@@ -343,7 +340,7 @@ module mini_haze_i_dlsode_mom_mod
     Re = 2.0_dp*r_h*vf*rho/eta
     E = coal_eff(Kn, Stk, Re)
 
-    !! Coalesence flux (Zeroth moment) [cm3 s-1]
+    !! Coalescence flux (zeroth moment) [cm3 s-1]
     f_coal = -2.0_dp*pi*r_h**2*d_vf*E
 
   end subroutine calc_coal
@@ -354,11 +351,14 @@ module mini_haze_i_dlsode_mom_mod
     implicit none
     real(dp), intent(in) :: Kn, Stk, Re
     real(dp) :: w, lRe, Stk_c
+
     !! Critical Stokes number (Slinn 1983)
     lRe = log(1.0_dp + 0.5_dp*Re)
     Stk_c = (1.2_dp + lRe/12.0_dp)/(1.0_dp + lRe)
+
     w = smootherstep(log(Kn/coal_Kn_lo)/log(coal_Kn_hi/coal_Kn_lo))
     E = w + (1.0_dp - w)*max(0.0_dp, (Stk - Stk_c)/(Stk + 2.0_dp*Stk_c))
+
   end function coal_eff
 
   pure elemental real(dp) function smootherstep(x) result(w)
@@ -377,7 +377,7 @@ module mini_haze_i_dlsode_mom_mod
     slip_A = 1.165_dp + 0.480_dp*exp(-1.001_dp/max(Kn, 1.0e-30_dp))
   end function slip_A
 
-  !! Monomer production rates from mass mixing ratio rate passed into module
+  !! Production rates of precursors [g g-1 s-1] and haze monomers [cm-3 s-1, g cm-3 s-1]
   subroutine find_production_rate(n_eq, f_prod, f_form)
     implicit none
 
@@ -402,7 +402,7 @@ module mini_haze_i_dlsode_mom_mod
     real(dp), dimension(NROWPD, NEQ), intent(inout) :: PD
   end subroutine jac_dum
 
-  !! eta for background gas
+  !! Dynamic viscosity of the background gas
   subroutine eta_construct(n_bg, sp_bg, VMR_bg, T, eta_out)
     implicit none
 
@@ -412,7 +412,7 @@ module mini_haze_i_dlsode_mom_mod
     real(dp), intent(in) :: T
 
     real(dp), intent(out) :: eta_out
-    
+
     integer :: i, j
     real(dp) :: bot, Eij, part
     real(dp), dimension(n_bg) :: y
@@ -466,7 +466,7 @@ module mini_haze_i_dlsode_mom_mod
       case('N2')
         d_g(i) = d_N2
         LJ_g(i) = LJ_N2
-        molg_g(i) = molg_N2 
+        molg_g(i) = molg_N2
       case('HCN')
         d_g(i) = d_HCN
         LJ_g(i) = LJ_HCN
@@ -481,9 +481,9 @@ module mini_haze_i_dlsode_mom_mod
       end select
 
     end do
-    
+
     !! Davidson (1993) mixing rule
-    
+
     !! First calculate each species eta
     do i = 1, n_bg
       eta_g(i) = (5.0_dp/16.0_dp) * (sqrt(pi*(molg_g(i)*amu)*kb*T)/(pi*d_g(i)**2)) &
