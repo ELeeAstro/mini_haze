@@ -121,6 +121,7 @@ program mini_haze_main
   !! Initial and lower boundary conditions
   q(:,:) = 1.0e-30_dp
   q0(:) = 1.0e-30_dp
+  q0(1) = 1.0e-30_dp*nd_atm(nlay)/rho(nlay)   ! q(1) lower boundary, N/rho [g-1]
 
   time = 0.0_dp
   nfail = 0
@@ -173,7 +174,9 @@ program mini_haze_main
 
       !! Half step of settling and diffusion
       call settle(t_step/2.0_dp)
+      q(:,1) = q(:,1)*nd_atm(:)/rho(:)   ! N/rho [g-1]
       call vert_diff_imp(nlay, nlev, t_step/2.0_dp, mu, grav, Tl, pl, pe, Kzz, n_eq, q, q0)
+      q(:,1) = max(q(:,1)*rho(:)/nd_atm(:), 1.0e-30_dp)
 
       !! The haze parameters are threadprivate, so copy them to each thread
       !$omp parallel do default(shared), private(i, ierr), schedule(dynamic), reduction(+:nfail), &
@@ -186,7 +189,9 @@ program mini_haze_main
       !$omp end parallel do
 
       !! Half step of diffusion and settling
+      q(:,1) = q(:,1)*nd_atm(:)/rho(:)   ! N/rho [g-1]
       call vert_diff_imp(nlay, nlev, t_step/2.0_dp, mu, grav, Tl, pl, pe, Kzz, n_eq, q, q0)
+      q(:,1) = max(q(:,1)*rho(:)/nd_atm(:), 1.0e-30_dp)
       call settle(t_step/2.0_dp)
 
       q(:,:) = max(q(:,:), 1.0e-30_dp)
@@ -238,7 +243,9 @@ contains
     end do
     !$omp end parallel do
 
+    q(:,1) = q(:,1)*nd_atm(:)/rho(:)   ! N/rho [g-1]
     call vert_adv_csl_mass(nlay, nlev, dt, mu, grav, Tl, pl, pe, vf, 2, q(:,1:2))
+    q(:,1) = q(:,1)*rho(:)/nd_atm(:)
 
   end subroutine settle
 

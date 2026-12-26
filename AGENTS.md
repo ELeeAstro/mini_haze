@@ -61,6 +61,8 @@ cgs inside the modules, SI at the interface for T, p and gravity.
 
 The order is the same in `y`, in `q` of the host and in the test program.
 
+`q(1)` is transported as N/rho = `q(1)*nd_atm/rho` [g-1], which is conserved when `mu` varies. The boundary value in `q0` is also N/rho. The microphysics and the output use `q(1)`.
+
 With N the haze number density [cm-3] and rho_h the haze mass density [g cm-3]:
 
 ```

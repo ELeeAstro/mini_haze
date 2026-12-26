@@ -107,6 +107,7 @@ Haze parameters, set as module variables before the call:
 - The haze parameters are separate for each OpenMP thread. Set them inside the parallel region, or use `copyin`, as in example 2.
 - In steady state, a fraction `1/((1 + tau_act/tau_decay)(1 + tau_form/tau_decay))` of the precursor mass becomes haze, if transport is slower than the precursor timescales. This is about 1e-4 for the values in the test cases.
 - The precursors do not settle, only diffuse.
+- Transport `q(1)` as N/rho = `q(1)*nd_atm/rho`, with `nd_atm` and `rho` the gas number and mass density, and convert back afterwards. `q(1)` itself is not conserved if `mu` varies. Convert its boundary value too. The other tracers are already per gas mass.
 - Keep tracers positive after transport, the test cases use a minimum of 1e-30.
 - Example 2 splits each step into half steps of settling and diffusion on either side of the microphysics.
 
