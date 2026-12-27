@@ -26,6 +26,7 @@ The code is under active development, expect bug fixes, improvements and updates
 | Thermal decomposition | haze is removed at `p > p_deep` on the timescale `tau_loss` |
 | Opacity | Mie theory (LX-MIE, Kitzmann & Heng 2018) at the mean particle size, single scattering albedo limited to 1 - 1e-6 |
 
+- The haze mass and the precursors have an exact solution, only the number density is integrated (DLSODE).
 - Compact spherical particles, all of the same size in each layer.
 - No condensation onto the haze.
 - The precursors are gas: they diffuse but do not settle.
@@ -84,7 +85,7 @@ call opac_mie(1, sp, T, mu, p, q(1), q(2), rho_d, n_wl, wl, k_ext, alb, gg)
 | `mu` | mean molecular weight of the gas | g mol-1 |
 | `VMR(:)`, `sp_bg(:)` | volume mixing ratio and name of each background gas | |
 | `t_step` | time step | s |
-| `q(1)` | haze number density / gas number density | |
+| `q(1)` | haze number density / gas mass density, N/rho | g-1 |
 | `q(2)` | haze mass mixing ratio | g g-1 |
 | `q(3)`, `q(4)` | precursor and activated precursor mass mixing ratio | g g-1 |
 | `vf` | settling velocity of `q(1)` and `q(2)`, positive downward | cm s-1 |
@@ -107,8 +108,10 @@ Haze parameters, set as module variables before the call:
 - The haze parameters are separate for each OpenMP thread. Set them inside the parallel region, or use `copyin`, as in example 2.
 - In steady state, a fraction `1/((1 + tau_act/tau_decay)(1 + tau_form/tau_decay))` of the precursor mass becomes haze, if transport is slower than the precursor timescales. This is about 1e-4 for the values in the test cases.
 - The precursors do not settle, only diffuse.
-- Transport `q(1)` as N/rho = `q(1)*nd_atm/rho`, with `nd_atm` and `rho` the gas number and mass density, and convert back afterwards. `q(1)` itself is not conserved if `mu` varies. Convert its boundary value too. The other tracers are already per gas mass.
-- Keep tracers positive after transport, the test cases use a minimum of 1e-30.
+- `Prod_in` and the timescales must be constant within a call, as the exact solution assumes this.
+- All tracers are per gas mass, transport them as they are.
+- Older versions used N/n_gas for `q(1)`. To convert old restart or output files, divide by `mu*amu`, amu in g.
+- Keep tracers positive after transport, the test cases use a minimum of `q0_floor` = 1e-7 g-1 for `q(1)` and 1e-30 for the others.
 - Example 2 splits each step into half steps of settling and diffusion on either side of the microphysics.
 
 ## Citation

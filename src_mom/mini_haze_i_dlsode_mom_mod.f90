@@ -15,7 +15,7 @@ module mini_haze_i_dlsode_mom_mod
   real(dp), parameter :: third = 1.0_dp/3.0_dp
 
   !! Global variables
-  real(dp) :: T, mu, nd_atm, rho, p, grav
+  real(dp) :: T, mu, rho, p, grav
 
   !! Variables needed to be sent in from outside
   real(dp) :: Prod_in ! Production rate of precursor molecules [g g-1 s-1]
@@ -29,7 +29,8 @@ module mini_haze_i_dlsode_mom_mod
   real(dp) :: m_mon ! Haze monomer mass [g]
 
   real(dp) :: mfp, eta, nu, cT
-  !$omp threadprivate(T, mu, nd_atm, rho, p, grav, Prod_in, r_mon, rho_d, p_deep, tau_loss, tau_decay, tau_act, tau_form, V_mon, m_mon, mfp, eta, nu, cT)
+  real(dp), dimension(4) :: y_0   ! Tracers at the start of the time step
+  !$omp threadprivate(T, mu, rho, p, grav, Prod_in, r_mon, rho_d, p_deep, tau_loss, tau_decay, tau_act, tau_form, V_mon, m_mon, mfp, eta, nu, cT, y_0)
 
   !! Diameter, LJ potential and molecular weight for background gases
   real(dp), parameter :: d_OH = 3.06e-8_dp, LJ_OH = 100.0_dp * kb, molg_OH = 17.00734_dp  ! estimate
@@ -50,12 +51,15 @@ module mini_haze_i_dlsode_mom_mod
   real(dp), parameter :: coal_Kn_lo = 0.5_dp, coal_Kn_hi = 2.0_dp
   !! Floor for tracers
   real(dp), parameter :: tracer_floor = 1.0e-30_dp
+  !! Floor and absolute tolerance for q(1) [g-1]
+  real(dp), parameter, public :: q0_floor = 1.0e-7_dp
+  real(dp), parameter :: atol_q0 = 1.0e-7_dp
 
   !! DLSODE message flag, shared between threads
   logical :: dlsode_msg_set = .False.
 
   public :: mini_haze_i_dlsode_mom, RHS_mom, jac_dum
-  private :: calc_coal, calc_coag, find_production_rate, eta_construct, coal_eff, smootherstep, slip_A
+  private :: calc_coal, calc_coag, exact_mass, exp_int, eta_construct, coal_eff, smootherstep, slip_A
 
   contains
 
@@ -85,6 +89,7 @@ module mini_haze_i_dlsode_mom_mod
     integer :: itol, itask, istate, iopt, mf
     integer :: rworkdim, iworkdim
     real(dp) :: rtol, atol
+    integer, parameter :: n_ode = 1   ! Only q(1) is integrated
 
     !! Work variables
     integer :: n_bg
@@ -92,7 +97,7 @@ module mini_haze_i_dlsode_mom_mod
     !! Alter input values to mini-haze units
     !! (note, some are obvious but not changed in case specific models need different conversion factors)
 
-    !! Find the number density of the atmosphere
+    !! Change temperature and pressure to cgs
     T = T_in             ! Convert temperature to K
     p = P_in * 10.0_dp   ! Convert pascal to dyne cm-2
 
@@ -104,9 +109,6 @@ module mini_haze_i_dlsode_mom_mod
 
     !! Change gravity to cgs [cm s-2]
     grav = grav_in * 100.0_dp
-
-    !! Number density [cm-3] of layer
-    nd_atm = p/(kb*T)
 
     !! Mass density of layer
     rho = (p*mu*amu)/(kb * T) ! Mass density [g cm-3]
@@ -141,13 +143,13 @@ module mini_haze_i_dlsode_mom_mod
     ! mf = 21 - full jacobian matrix with jacobian save
     ! mf = 22 - internal calculated jacobian
     mf = 22
-    rworkdim = 22 + 9*n_eq + n_eq**2
-    iworkdim = 20 + n_eq
+    rworkdim = 22 + 9*n_ode + n_ode**2
+    iworkdim = 20 + n_ode
     allocate(rwork(rworkdim), iwork(iworkdim))
 
     itol = 1
-    rtol = 1.0e-3_dp           ! Relative tolerances for each scalar
-    atol = 1.0e-30_dp               ! Absolute tolerance for each scalar
+    rtol = 1.0e-5_dp           ! Relative tolerance
+    atol = atol_q0             ! Absolute tolerance
 
     rwork(:) = 0.0_dp
     iwork(:) = 0
@@ -160,11 +162,13 @@ module mini_haze_i_dlsode_mom_mod
     iwork(6) = 1000000               ! Max number of internal steps
     iwork(7) = 1                ! Number of error messages
 
+    allocate(y(n_ode))
 
-    allocate(y(n_eq))
+    !! Tracers at the start of the time step
+    y_0(:) = max(q(1:4),tracer_floor)
 
-    !! Give tracer values to y
-    y(:) = max(q(:),tracer_floor)
+    !! Give tracer value to y
+    y(1) = max(q(1),q0_floor)
 
     t_now = 0.0_dp
 
@@ -184,7 +188,7 @@ module mini_haze_i_dlsode_mom_mod
     !! Integrate to t_end, restarting from the last good state if DLSODE fails
     do while ((t_now < t_end) .and. (ncall < 100))
 
-      call DLSODE (RHS_mom, n_eq, y, t_now, t_end, itol, rtol, atol, itask, &
+      call DLSODE (RHS_mom, n_ode, y, t_now, t_end, itol, rtol, atol, itask, &
         & istate, iopt, rwork, rworkdim, iwork, iworkdim, jac_dum, mf)
 
       ncall = ncall + 1
@@ -207,13 +211,65 @@ module mini_haze_i_dlsode_mom_mod
       print*, 'dlsode: incomplete integration (status, p [Pa], t, t_end): ', solver_status, P_in, t_now, t_end
     end if
 
-    !! Give y values to tracers
-    q(:) = max(y(:),tracer_floor)
+    !! Haze mass and precursors at the end of the time step
+    call exact_mass(t_end, q(2), q(3), q(4))
+
+    !! Limit tracer values
+    q(:) = max(q(:),tracer_floor)
+    q(1) = max(y(1),q0_floor)
     if (present(ierr)) ierr = solver_status
 
     deallocate(y, rwork, iwork)
 
   end subroutine mini_haze_i_dlsode_mom
+
+  !! Exact solution for the haze mass and precursors at time t [s]
+  subroutine exact_mass(t, q_h, q_p, q_a)
+    implicit none
+
+    real(dp), intent(in) :: t
+    real(dp), intent(out) :: q_h, q_p, q_a   ! Haze, precursor, activated precursor [g g-1]
+
+    real(dp) :: k_p, k_a, k_l, q_eq, dq, e_l, I_p
+
+    !! Loss rates [s-1]
+    k_p = 1.0_dp/tau_act + 1.0_dp/tau_decay
+    k_a = 1.0_dp/tau_form + 1.0_dp/tau_decay
+    k_l = 0.0_dp
+    if (p > p_deep * 10.0_dp) k_l = 1.0_dp/tau_loss
+    !! Ensure no div 0
+    if (abs(k_a - k_l) < 1.0e-6_dp*k_a) k_l = k_a*(1.0_dp - 1.0e-6_dp)
+
+    !! Precursor
+    q_eq = Prod_in/k_p
+    dq = y_0(3) - q_eq
+    q_p = q_eq + dq*exp(-k_p*t)
+
+    !! Activated precursor
+    q_a = y_0(4)*exp(-k_a*t) + (q_eq*exp_int(0.0_dp,k_a,t) + dq*exp_int(k_p,k_a,t))/tau_act
+
+    !! Haze mass
+    e_l = exp(-k_l*t)
+    I_p = q_eq*exp_int(0.0_dp,k_l,t) + dq*exp_int(k_p,k_l,t)
+    q_h = y_0(2)*e_l + (I_p/tau_act - q_a + y_0(4)*e_l)/((k_a - k_l)*tau_form)
+
+  end subroutine exact_mass
+
+  pure real(dp) function exp_int(a, b, t) result(E)
+    !! Integral of exp(-a*s)*exp(-b*(t - s)) from s = 0 to t
+    implicit none
+    real(dp), intent(in) :: a, b, t
+    real(dp) :: x
+
+    x = abs(a - b)*t
+    if (x < 1.0e-5_dp) then
+      !! Small x limit
+      E = t*exp(-min(a,b)*t)*(1.0_dp - 0.5_dp*x)
+    else
+      E = t*exp(-min(a,b)*t)*(1.0_dp - exp(-x))/x
+    end if
+
+  end function exp_int
 
   subroutine RHS_mom(n_eq, time, y, f)
     implicit none
@@ -224,22 +280,17 @@ module mini_haze_i_dlsode_mom_mod
     real(dp), dimension(n_eq), intent(out) :: f
 
     real(dp) :: N_h, rho_h
-    real(dp) :: f_coal, f_coag
-    real(dp) :: f_act, f_decay_pre, f_decay_act, f_form
-    real(dp), dimension(2) :: f_loss
-    real(dp), dimension(n_eq) ::  f_prod, y_eval
+    real(dp) :: f_coal, f_coag, f_loss
+    real(dp) :: q_h, q_p, q_a
     real(dp) :: m_h, r_h, Kn, beta, vf
 
-    !! In this routine, you calculate the instantaneous new fluxes (f) for each moment
-    !! The values of each moment (y) are typically kept constant
-    !! Basically, you solve for the RHS of the ODE for each moment
-
-    !! Limit y values
-    y_eval(:) = max(y(:),tracer_floor)
+    !! In this routine, you calculate the instantaneous new flux (f) of the number density
+    !! The haze mass and precursors at this time are exact
+    call exact_mass(time, q_h, q_p, q_a)
 
     !! Convert y to real physical numbers to calculate f
-    N_h = y_eval(1)*nd_atm ! Convert to real number density
-    rho_h = y_eval(2)*rho   ! Convert to real mass density
+    N_h = max(y(1),q0_floor)*rho ! Convert to real number density
+    rho_h = max(q_h,tracer_floor)*rho   ! Convert to real mass density
 
     !! Mean mass of particle
     m_h = max(rho_h/N_h, m_mon)
@@ -265,36 +316,14 @@ module mini_haze_i_dlsode_mom_mod
     call calc_coal(r_h, Kn, vf, f_coal)
 
     !! Thermal decomposition at p > p_deep [Pa]
-    if (p > p_deep * 10.0_dp) then
-      f_loss(1) = N_h/tau_loss
-      f_loss(2) = rho_h/tau_loss
-    else
-      f_loss(1) = 0.0_dp
-      f_loss(2) = 0.0_dp
-    end if
+    f_loss = 0.0_dp
+    if (p > p_deep * 10.0_dp) f_loss = N_h/tau_loss
 
-    !! Activation, decay and haze formation of the precursors
-    f_act = y_eval(3)/tau_act
-    f_decay_pre = y_eval(3)/tau_decay
-    f_decay_act = y_eval(4)/tau_decay
-    f_form = y_eval(4)/tau_form
+    !! Calculate final net flux rate, production is from the activated precursor
+    f(1) = (q_a/tau_form)*(rho/m_mon) + (f_coal + f_coag)*N_h**2 - f_loss
 
-    !! Production of precursors and haze monomers
-    call find_production_rate(n_eq, f_prod, f_form)
-
-    !! Calculate final net flux rate for each moment and precursor
-    f(1) = f_prod(1) + (f_coal + f_coag)*N_h**2 - f_loss(1)
-    f(2) = f_prod(2) - f_loss(2)
-    f(3) = f_prod(3) - f_act - f_decay_pre
-    f(4) = f_prod(4) + f_act - f_form - f_decay_act
-
-    !! Convert f to ratios
-    f(1) = f(1)/nd_atm
-    f(2) = f(2)/rho
-
-    !print*, 'y', time, y(:), ((3.0_dp*y(2)/y(1))/(4.0_dp*pi*rho_d))**(1.0_dp/3.0_dp) * 1e4_dp
-    !print*, 'f', f(:), f_prod(:)
-    !print*, 'f2', f_coal, f_coag, f_loss, f_act, f_decay_pre, f_decay_act, f_form
+    !! Convert f to ratio
+    f(1) = f(1)/rho
 
   end subroutine RHS_mom
 
@@ -376,23 +405,6 @@ module mini_haze_i_dlsode_mom_mod
     real(dp), intent(in) :: Kn
     slip_A = 1.165_dp + 0.480_dp*exp(-1.001_dp/max(Kn, 1.0e-30_dp))
   end function slip_A
-
-  !! Production rates of precursors [g g-1 s-1] and haze monomers [cm-3 s-1, g cm-3 s-1]
-  subroutine find_production_rate(n_eq, f_prod, f_form)
-    implicit none
-
-    integer, intent(in) :: n_eq
-
-    real(dp), intent(in) :: f_form
-
-    real(dp), dimension(n_eq), intent(out) :: f_prod
-
-    f_prod(1) = f_form * (rho/(V_mon*rho_d))
-    f_prod(2) = f_form * rho
-    f_prod(3) = Prod_in
-    f_prod(4) = 0.0_dp
-
-  end subroutine find_production_rate
 
   !! Dummy jacobian subroutine required for dlsode
   subroutine jac_dum (NEQ, X, Y, ML, MU, PD, NROWPD)

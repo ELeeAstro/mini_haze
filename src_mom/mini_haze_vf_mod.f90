@@ -45,18 +45,15 @@ module mini_haze_vf_mod
     real(dp), intent(out) :: v_f
 
     integer :: n_bg
-    real(dp) :: T, mu, nd_atm, rho, p, grav, mfp, eta
+    real(dp) :: T, mu, rho, p, grav, mfp, eta
     real(dp), allocatable, dimension(:) :: VMR_g
     real(dp) :: N_h, rho_h, m_h, r_h, Kn, beta, delta_rho
     real(dp), parameter :: N_h_min = 1.0e-20_dp, rho_h_min = 1.0e-40_dp
     real(dp), parameter :: q_active = 2.0e-30_dp   ! Minimum q_1 for haze
 
-    !! Find the number density of the atmosphere
+    !! Change temperature and pressure to cgs
     T = T_in             ! Convert temperature to K
     p = P_in * 10.0_dp   ! Convert pascal to dyne cm-2
-
-    !! Number density [cm-3] of layer
-    nd_atm = p/(kb*T)
 
     !! Change mu_in to mu
     mu = mu_in ! Convert mean molecular weight to mu [g mol-1]
@@ -68,7 +65,7 @@ module mini_haze_vf_mod
     rho = (p*mu*amu)/(kb * T) ! Mass density [g cm-3]
 
     !! Zero velocity if there is little haze
-    N_h = q_0*nd_atm
+    N_h = q_0*rho
     rho_h = q_1*rho
     if ((q_1 <= q_active) .or. (N_h <= N_h_min) .or. (rho_h <= rho_h_min)) then
       v_f = 0.0_dp

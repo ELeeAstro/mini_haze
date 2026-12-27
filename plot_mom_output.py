@@ -47,22 +47,21 @@ def default_wavelength_grid():
     return 0.5 * (wl_edges[1:] + wl_edges[:-1])
 
 
-def haze_radius_micron(q0, q1, mu=2.33, rho_d=1.0):
+def haze_radius_micron(q0, q1, rho_d=1.0):
     """Mean haze radius in micron, matching the calculation in src_mom/main.f90."""
-    q_ratio = np.divide(
+    mean_mass = np.divide(
         q1,
         q0,
         out=np.full_like(q1, np.nan, dtype=float),
         where=q0 > 0.0,
     )
-    mean_mass = q_ratio * mu * AMU
     radius_cm = ((3.0 * mean_mass) / (4.0 * PI * rho_d)) ** (1.0 / 3.0)
     return radius_cm * 1.0e4
 
 
-def atmosphere_number_density(pressure_pa=2.0e-1, temperature=950.0):
-    """Atmospheric number density in cm^-3, matching src_mom/main.f90."""
-    return (pressure_pa * 10.0) / (KB * temperature)
+def atmosphere_mass_density(pressure_pa=2.0e-1, temperature=950.0, mu=2.33):
+    """Atmospheric mass density in g cm^-3, matching src_mom/main.f90."""
+    return (pressure_pa * 10.0 * mu * AMU) / (KB * temperature)
 
 
 def build_parser():
@@ -141,16 +140,17 @@ def time_axis(n_rows, dt, time_unit, start_index=0):
 def plot_moments(data, time, input_path, args):
     q0 = data[:, 0]
     q1 = data[:, 1]
-    n_h = q0 * atmosphere_number_density(
+    n_h = q0 * atmosphere_mass_density(
         pressure_pa=args.pressure,
         temperature=args.temperature,
+        mu=args.mu,
     )
-    r_h = haze_radius_micron(q0, q1, mu=args.mu, rho_d=args.rho_d)
+    r_h = haze_radius_micron(q0, q1, rho_d=args.rho_d)
 
     fig, axes = plt.subplots(4, 1, figsize=(8.0, 8.5), sharex=True, constrained_layout=True)
 
     axes[0].plot(time, positive_for_log(q0), color="tab:blue", lw=1.6)
-    axes[0].set_ylabel("q0")
+    axes[0].set_ylabel("q0 [g^-1]")
     axes[0].set_yscale("log")
     axes[0].grid(True, which="both", alpha=0.3)
 

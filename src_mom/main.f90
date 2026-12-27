@@ -1,6 +1,6 @@
 program mini_haze_main
   use, intrinsic :: iso_fortran_env ! Requires fortran 2008
-  use mini_haze_i_dlsode_mom_mod, only : mini_haze_i_dlsode_mom,  &
+  use mini_haze_i_dlsode_mom_mod, only : mini_haze_i_dlsode_mom, q0_floor, &
     & Prod_in, r_mon, rho_d, p_deep, tau_loss, tau_act, tau_decay, tau_form
   use mini_haze_vf_mod, only : mini_haze_vf
   use mini_haze_opac_mie_mod, only : opac_mie
@@ -19,7 +19,7 @@ program mini_haze_main
   integer :: n_eq, n_it, n, i, nlay, nlev, u, u_opac, ierr, nfail
   real(dp) :: t_step, time, grav, p_top, p_bot
   real(dp) :: F0, mu_z, sig, m0, del
-  real(dp), allocatable, dimension(:) :: Tl, pl, pe, mu, Kzz, nd_atm, rho, Prod
+  real(dp), allocatable, dimension(:) :: Tl, pl, pe, mu, Kzz, rho, Prod
   real(dp), allocatable, dimension(:) :: m_h, r_h, r_h_old, q0
   real(dp), allocatable, dimension(:,:) :: q, vf, VMR
 
@@ -38,7 +38,7 @@ program mini_haze_main
   n_it = 100000
 
   !! Tracers
-  !! q(1) = haze number density / gas number density
+  !! q(1) = haze number density / gas mass density [g-1]
   !! q(2) = haze mass mixing ratio [g g-1]
   !! q(3) = precursor mass mixing ratio [g g-1]
   !! q(4) = activated precursor mass mixing ratio [g g-1]
@@ -76,7 +76,7 @@ program mini_haze_main
   end select
   nlev = nlay + 1
 
-  allocate(Tl(nlay), pl(nlay), pe(nlev), mu(nlay), Kzz(nlay), nd_atm(nlay), rho(nlay), Prod(nlay))
+  allocate(Tl(nlay), pl(nlay), pe(nlev), mu(nlay), Kzz(nlay), rho(nlay), Prod(nlay))
   allocate(m_h(nlay), r_h(nlay), r_h_old(nlay), q0(n_eq), q(nlay,n_eq), vf(nlay,2), VMR(nlay,3))
 
   !! Pressure grid [Pa]
@@ -100,7 +100,6 @@ program mini_haze_main
   Kzz(:) = 1e8_dp ! Eddy diffusion coefficient [cm2 s-1]
 
   rho(:) = (pl(:)*10.0_dp*mu(:)*amu)/(kb * Tl(:)) ! Mass density [g cm-3]
-  nd_atm(:) = (pl(:)*10.0_dp)/(kb*Tl(:)) ! Number density [cm-3]
 
   !! Constant H2, He and H background VMR, approximately solar
   sp_bg = (/'H2','He','H '/)
@@ -120,8 +119,9 @@ program mini_haze_main
 
   !! Initial and lower boundary conditions
   q(:,:) = 1.0e-30_dp
+  q(:,1) = q0_floor
   q0(:) = 1.0e-30_dp
-  q0(1) = 1.0e-30_dp*nd_atm(nlay)/rho(nlay)   ! q(1) lower boundary, N/rho [g-1]
+  q0(1) = q0_floor
 
   time = 0.0_dp
   nfail = 0
@@ -174,9 +174,8 @@ program mini_haze_main
 
       !! Half step of settling and diffusion
       call settle(t_step/2.0_dp)
-      q(:,1) = q(:,1)*nd_atm(:)/rho(:)   ! N/rho [g-1]
       call vert_diff_imp(nlay, nlev, t_step/2.0_dp, mu, grav, Tl, pl, pe, Kzz, n_eq, q, q0)
-      q(:,1) = max(q(:,1)*rho(:)/nd_atm(:), 1.0e-30_dp)
+      q(:,1) = max(q(:,1), q0_floor)
 
       !! The haze parameters are threadprivate, so copy them to each thread
       !$omp parallel do default(shared), private(i, ierr), schedule(dynamic), reduction(+:nfail), &
@@ -189,12 +188,12 @@ program mini_haze_main
       !$omp end parallel do
 
       !! Half step of diffusion and settling
-      q(:,1) = q(:,1)*nd_atm(:)/rho(:)   ! N/rho [g-1]
       call vert_diff_imp(nlay, nlev, t_step/2.0_dp, mu, grav, Tl, pl, pe, Kzz, n_eq, q, q0)
-      q(:,1) = max(q(:,1)*rho(:)/nd_atm(:), 1.0e-30_dp)
+      q(:,1) = max(q(:,1), q0_floor)
       call settle(t_step/2.0_dp)
 
-      q(:,:) = max(q(:,:), 1.0e-30_dp)
+      q(:,1) = max(q(:,1), q0_floor)
+      q(:,2:) = max(q(:,2:), 1.0e-30_dp)
 
       call mean_size()
       del = maxval(abs(r_h_old(:) - r_h(:))/r_h_old(:))/t_step
@@ -215,7 +214,7 @@ program mini_haze_main
     write(u,'(a)') '# columns: time [s], T [K], p [Pa], mu [g mol-1], q(1:4), N_h [cm-3], r_h [um], v_f [cm s-1]'
     write(u_opac,*) wl(:)
     do i = 1, nlay
-      write(u,*) time, Tl(i), pl(i), mu(i), q(i,:), q(i,1)*nd_atm(i), r_h(i), vf(i,1)
+      write(u,*) time, Tl(i), pl(i), mu(i), q(i,:), q(i,1)*rho(i), r_h(i), vf(i,1)
       write(u_opac,*) pl(i), k_ext(i,:), ssa(i,:), g(i,:)
     end do
     close(u)
@@ -243,9 +242,7 @@ contains
     end do
     !$omp end parallel do
 
-    q(:,1) = q(:,1)*nd_atm(:)/rho(:)   ! N/rho [g-1]
     call vert_adv_csl_mass(nlay, nlev, dt, mu, grav, Tl, pl, pe, vf, 2, q(:,1:2))
-    q(:,1) = q(:,1)*rho(:)/nd_atm(:)
 
   end subroutine settle
 
@@ -253,7 +250,7 @@ contains
   subroutine mean_size()
     implicit none
 
-    m_h(:) = max((q(:,2)*rho(:))/(q(:,1)*nd_atm(:)), 4.0_dp/3.0_dp*pi*r_mon**3*rho_d)
+    m_h(:) = max(q(:,2)/q(:,1), 4.0_dp/3.0_dp*pi*r_mon**3*rho_d)
     r_h(:) = ((3.0_dp*m_h(:))/(4.0_dp*pi*rho_d))**(1.0_dp/3.0_dp) * 1e4_dp
 
   end subroutine mean_size

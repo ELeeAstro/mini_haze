@@ -21,7 +21,7 @@ Files in `src_mom`:
 
 | File | Content |
 |---|---|
-| `mini_haze_i_dlsode_mom_mod.f90` | main routine, `RHS_mom`, all rates, background gas data |
+| `mini_haze_i_dlsode_mom_mod.f90` | main routine, `exact_mass`, `RHS_mom`, all rates, background gas data |
 | `mini_haze_vf_mod.f90` | settling velocity for transport |
 | `mini_haze_opac_mie_mod.f90`, `lxmie_mod.f90` | Mie opacity |
 | `vert_adv_csl_mass_mod.f90`, `vert_diff_imp_mod.f90` | settling and diffusion for the test cases |
@@ -54,26 +54,26 @@ cgs inside the modules, SI at the interface for T, p and gravity.
 
 | Tracer | Definition | Units |
 |---|---|---|
-| `q(1)` | N / n_gas | - |
+| `q(1)` | N / gas mass density | g-1 |
 | `q(2)` | haze mass / mass of gas | g g-1 |
 | `q(3)` | precursor mass / mass of gas | g g-1 |
 | `q(4)` | activated precursor mass / mass of gas | g g-1 |
 
-The order is the same in `y`, in `q` of the host and in the test program.
+The order is the same in `q` of the host and in the test program. `y` in the solver has only `q(1)`.
 
-`q(1)` is transported as N/rho = `q(1)*nd_atm/rho` [g-1], which is conserved when `mu` varies. The boundary value in `q0` is also N/rho. The microphysics and the output use `q(1)`.
+All tracers are per gas mass, so they are transported as they are and are conserved when `mu` varies. Do not use N/n_gas.
 
 With N the haze number density [cm-3] and rho_h the haze mass density [g cm-3]:
 
 ```
-N = q(1)*nd_atm    rho_h = q(2)*rho
+N = q(1)*rho       rho_h = q(2)*rho
 m_h = rho_h/N                        mean particle mass, at least m_mon
 r_h = (3*m_h/(4*pi*rho_d))^(1/3)     radius of a particle of mass m_h
 ```
 
 | Name | Meaning |
 |---|---|
-| `nd_atm`, `rho`, `mu` | gas number density, mass density, molecular weight |
+| `rho`, `mu` | gas mass density, molecular weight |
 | `eta`, `mfp`, `Kn` | viscosity, mean free path, Knudsen number |
 | `r_mon`, `V_mon`, `m_mon` | haze monomer radius, volume and mass |
 | `rho_d` | bulk density of the haze |
@@ -95,13 +95,18 @@ dN/dt     = (q4/tau_form)*rho/m_mon + (K_coag + K_coal)*N^2 - N/tau_loss
 drho_h/dt = (q4/tau_form)*rho - rho_h/tau_loss
 ```
 
-K_coag and K_coal are negative. The loss terms with `tau_loss` apply only at p > p_deep. Collisions do not change rho_h. In steady state, and if transport is slower than the precursor timescales, a fraction 1/((1 + tau_act/tau_decay)(1 + tau_form/tau_decay)) of the precursor mass becomes haze.
+K_coag and K_coal are negative. The loss terms with `tau_loss` apply only at p > p_deep. Collisions do not change rho_h.
+
+The equations for q3, q4 and rho_h are linear and do not depend on N, so they have an exact solution (`exact_mass`). Only N is integrated. `Prod_in` and the timescales must be constant within a call.
+
+In steady state, and if transport is slower than the precursor timescales, a fraction 1/((1 + tau_act/tau_decay)(1 + tau_form/tau_decay)) of the precursor mass becomes haze.
 
 ### Rates
 
 | Process | Formula | Routine |
 |---|---|---|
-| Production | monomers of radius `r_mon` from the activated precursor | `find_production_rate` |
+| Precursors and haze mass | exact solution, sums of exponentials | `exact_mass`, `exp_int` |
+| Production | monomers of radius `r_mon` from the activated precursor | `RHS_mom` |
 | Coagulation | Brownian, Moran (2022) interpolation between continuum and free molecular | `calc_coag` |
 | Coalescence | dN/dt = -2 pi r_h^2 dv E N^2, dv = 0.5 v_f, E from Vallee et al. (2018) with the critical Stokes number of Slinn (1983), E = 1 for Kn > 2 | `calc_coal`, `coal_eff` |
 | Settling | Stokes x slip factor (Jung et al. 2012) x Reynolds correction (Ohno et al. 2018) | `RHS_mom`, `mini_haze_vf` |
@@ -118,10 +123,10 @@ Details that are easy to break:
 
 | Item | Setting |
 |---|---|
-| Solver | DLSODE, `mf = 22` (stiff, internal finite difference Jacobian) |
-| Relative tolerance | 1e-3 |
-| Absolute tolerance | 1e-30 |
-| Tracer floor | `tracer_floor` = 1e-30 |
+| Solver | `q(1)`: DLSODE, `mf = 22` (stiff, internal finite difference Jacobian). `q(2)`-`q(4)`: exact solution |
+| Relative tolerance | 1e-5 |
+| Absolute tolerance | 1e-7 g-1 |
+| Tracer floor | `q0_floor` = 1e-7 g-1 for `q(1)`, `tracer_floor` = 1e-30 for the others |
 | No settling below | `q(2)` = 2e-30, N = 1e-20 cm-3 or rho_h = 1e-40 g cm-3 |
 | No opacity below | N = 1e-10 cm-3 |
 | Mie limits | size parameter 1000, single scattering albedo 1 - 1e-6 |
@@ -132,11 +137,13 @@ Details that are easy to break:
 
 Rules:
 
-1. **Never change `y` inside `RHS_mom`.** It is the trial state of the solver. Work on the floored copy `y_eval`.
+1. **Never change `y` inside `RHS_mom`.** It is the trial state of the solver.
 2. **Keep the rates smooth.** A switch or a hard limit in `RHS_mom` makes the Jacobian poor and the solver slow. Use `smootherstep` or a taper. The `p_deep` switch is fine, as p is constant within a call.
-3. **Keep the tracer floor at 1e-30.** A floor of 1e-37 (as in mini_cloud) made example 2 1.6-2.4 times slower and changed N by 1-1.4%, by a different amount in each run.
+3. **Keep the tracer floor at 1e-30.** A floor of 1e-37 (as in mini_cloud) made example 2 1.6-2.4 times slower and changed N by 1-1.4%, by a different amount in each run. Keep `q0_floor` above `tracer_floor`/`m_mon`, so that layers without haze have the monomer mass.
 4. **Thread safety.** Module variables that change per layer must be `threadprivate`. `xsetf` is called once, in a critical section. Compile every file with the same OpenMP flag.
-5. `opac_mie` reads the n,k tables again if the species or wavelengths change.
+5. **Keep the relative tolerance at 1e-5.** With 1e-3 the largest error of N in example 2 is 4%, with 1e-5 it is 0.3%.
+6. **Equal timescales.** `exp_int` and `exact_mass` must work for equal loss rates, as `tau_act` = `tau_form` in the test cases.
+7. `opac_mie` reads the n,k tables again if the species or wavelengths change.
 
 ## 6. Coding style
 

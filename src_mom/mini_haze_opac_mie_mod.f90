@@ -53,7 +53,7 @@ contains
     real(dp), dimension(n_wl), intent(out) :: k_ext, alb, gg
 
     integer :: l, n
-    real(dp) :: rho, nd_atm, amean, n_d, m_c
+    real(dp) :: rho, amean, n_d, m_c
     real(dp) :: x, xsec, q_ext, q_sca, q_abs, g
     real(dp), dimension(n_dust) :: b_mix
     complex(dp) :: e_eff, e_eff0
@@ -69,12 +69,11 @@ contains
       first_call = .False.
     end if
 
-    !! Atmospheric density [g cm-3] and number density [cm-3]
+    !! Atmospheric density [g cm-3]
     rho = (P_in * 10.0_dp * mu_in * amu)/(kb * T_in)
-    nd_atm = (P_in * 10.0_dp)/(kb * T_in)
 
     !! If number density is small, the haze opacity will be near zero
-    if (q_0*nd_atm < 1e-10_dp) then
+    if (q_0*rho < 1e-10_dp) then
       k_ext(:) = 0.0_dp
       alb(:) = 0.0_dp
       gg(:) = 0.0_dp
@@ -82,13 +81,13 @@ contains
     end if
 
     !! Mean mass of particle [g]
-    m_c = (q_1*rho)/(q_0*nd_atm)
+    m_c = q_1/q_0
 
     !! Mass weighted radius of particles [cm]
     amean =  max(((3.0_dp*m_c)/(4.0_dp*pi*rho_d))**(1.0_dp/3.0_dp), 1e-7_dp)
 
     !! Number density of haze particles [cm-3]
-    n_d = q_0 * nd_atm
+    n_d = q_0 * rho
 
     !! Particle cross-section [cm2]
     xsec = pi * amean**2
