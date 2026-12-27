@@ -55,6 +55,9 @@ module mini_haze_i_dlsode_mom_mod
   real(dp), parameter, public :: q0_floor = 1.0e-7_dp
   real(dp), parameter :: atol_q0 = 1.0e-7_dp
 
+  !! .True. = exact solution for q(2:4), DLSODE for q(1), .False. = DLSODE for all tracers
+  logical, public :: exact_sol = .True.
+
   !! DLSODE message flag, shared between threads
   logical :: dlsode_msg_set = .False.
 
@@ -88,8 +91,9 @@ module mini_haze_i_dlsode_mom_mod
     integer, allocatable, dimension(:) :: iwork
     integer :: itol, itask, istate, iopt, mf
     integer :: rworkdim, iworkdim
-    real(dp) :: rtol, atol
-    integer, parameter :: n_ode = 1   ! Only q(1) is integrated
+    integer :: n_ode
+    real(dp) :: rtol
+    real(dp), allocatable, dimension(:) :: atol
 
     !! Work variables
     integer :: n_bg
@@ -139,17 +143,26 @@ module mini_haze_i_dlsode_mom_mod
     istate = 1
     iopt = 1
 
+    !! Number of integrated tracers and relative tolerance
+    if (exact_sol) then
+      n_ode = 1
+      rtol = 1.0e-5_dp
+    else
+      n_ode = 4
+      rtol = 1.0e-3_dp
+    end if
+
     ! Problem is stiff (usual)
     ! mf = 21 - full jacobian matrix with jacobian save
     ! mf = 22 - internal calculated jacobian
     mf = 22
     rworkdim = 22 + 9*n_ode + n_ode**2
     iworkdim = 20 + n_ode
-    allocate(rwork(rworkdim), iwork(iworkdim))
+    allocate(rwork(rworkdim), iwork(iworkdim), atol(n_ode))
 
-    itol = 1
-    rtol = 1.0e-5_dp           ! Relative tolerance
-    atol = atol_q0             ! Absolute tolerance
+    itol = 2
+    atol(:) = 1.0e-30_dp       ! Absolute tolerance for each tracer
+    atol(1) = atol_q0
 
     rwork(:) = 0.0_dp
     iwork(:) = 0
@@ -167,8 +180,9 @@ module mini_haze_i_dlsode_mom_mod
     !! Tracers at the start of the time step
     y_0(:) = max(q(1:4),tracer_floor)
 
-    !! Give tracer value to y
+    !! Give tracer values to y
     y(1) = max(q(1),q0_floor)
+    if (.not. exact_sol) y(2:4) = y_0(2:4)
 
     t_now = 0.0_dp
 
@@ -212,14 +226,18 @@ module mini_haze_i_dlsode_mom_mod
     end if
 
     !! Haze mass and precursors at the end of the time step
-    call exact_mass(t_end, q(2), q(3), q(4))
+    if (exact_sol) then
+      call exact_mass(t_end, q(2), q(3), q(4))
+    else
+      q(2:4) = y(2:4)
+    end if
 
     !! Limit tracer values
     q(:) = max(q(:),tracer_floor)
     q(1) = max(y(1),q0_floor)
     if (present(ierr)) ierr = solver_status
 
-    deallocate(y, rwork, iwork)
+    deallocate(y, rwork, iwork, atol)
 
   end subroutine mini_haze_i_dlsode_mom
 
@@ -284,9 +302,16 @@ module mini_haze_i_dlsode_mom_mod
     real(dp) :: q_h, q_p, q_a
     real(dp) :: m_h, r_h, Kn, beta, vf
 
-    !! In this routine, you calculate the instantaneous new flux (f) of the number density
-    !! The haze mass and precursors at this time are exact
-    call exact_mass(time, q_h, q_p, q_a)
+    !! In this routine, you calculate the instantaneous new fluxes (f) for each integrated tracer
+
+    !! Haze mass and precursors at this time
+    if (exact_sol) then
+      call exact_mass(time, q_h, q_p, q_a)
+    else
+      q_h = max(y(2),tracer_floor)
+      q_p = max(y(3),tracer_floor)
+      q_a = max(y(4),tracer_floor)
+    end if
 
     !! Convert y to real physical numbers to calculate f
     N_h = max(y(1),q0_floor)*rho ! Convert to real number density
@@ -321,6 +346,15 @@ module mini_haze_i_dlsode_mom_mod
 
     !! Calculate final net flux rate, production is from the activated precursor
     f(1) = (q_a/tau_form)*(rho/m_mon) + (f_coal + f_coag)*N_h**2 - f_loss
+
+    !! Haze mass and precursors
+    if (.not. exact_sol) then
+      f(2) = (q_a/tau_form)*rho
+      if (p > p_deep * 10.0_dp) f(2) = f(2) - rho_h/tau_loss
+      f(3) = Prod_in - q_p/tau_act - q_p/tau_decay
+      f(4) = q_p/tau_act - q_a/tau_form - q_a/tau_decay
+      f(2) = f(2)/rho
+    end if
 
     !! Convert f to ratio
     f(1) = f(1)/rho

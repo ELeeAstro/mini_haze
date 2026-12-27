@@ -26,7 +26,7 @@ The code is under active development, expect bug fixes, improvements and updates
 | Thermal decomposition | haze is removed at `p > p_deep` on the timescale `tau_loss` |
 | Opacity | Mie theory (LX-MIE, Kitzmann & Heng 2018) at the mean particle size, single scattering albedo limited to 1 - 1e-6 |
 
-- The haze mass and the precursors have an exact solution, only the number density is integrated (DLSODE).
+- The haze mass and the precursors have an exact solution, only the number density is integrated (DLSODE). `exact_sol = .False.` integrates all four tracers.
 - Compact spherical particles, all of the same size in each layer.
 - No condensation onto the haze.
 - The precursors are gas: they diffuse but do not settle.
@@ -108,6 +108,7 @@ Haze parameters, set as module variables before the call:
 - The haze parameters are separate for each OpenMP thread. Set them inside the parallel region, or use `copyin`, as in example 2.
 - In steady state, a fraction `1/((1 + tau_act/tau_decay)(1 + tau_form/tau_decay))` of the precursor mass becomes haze, if transport is slower than the precursor timescales. This is about 1e-4 for the values in the test cases.
 - The precursors do not settle, only diffuse.
+- `exact_sol` (module variable, default `.True.`) chooses the exact solution for `q(2)`-`q(4)`. Set it once, before any parallel region, it is shared between threads.
 - `Prod_in` and the timescales must be constant within a call, as the exact solution assumes this.
 - All tracers are per gas mass, transport them as they are.
 - Older versions used N/n_gas for `q(1)`. To convert old restart or output files, divide by `mu*amu`, amu in g.

@@ -1,6 +1,6 @@
 program mini_haze_main
   use, intrinsic :: iso_fortran_env ! Requires fortran 2008
-  use mini_haze_i_dlsode_mom_mod, only : mini_haze_i_dlsode_mom, q0_floor, &
+  use mini_haze_i_dlsode_mom_mod, only : mini_haze_i_dlsode_mom, q0_floor, exact_sol, &
     & Prod_in, r_mon, rho_d, p_deep, tau_loss, tau_act, tau_decay, tau_form
   use mini_haze_vf_mod, only : mini_haze_vf
   use mini_haze_opac_mie_mod, only : opac_mie
@@ -46,6 +46,9 @@ program mini_haze_main
 
   !! Species of haze (for opacity calculation)
   sp(1) = 'Tholin'
+
+  !! .True. = exact solution for q(2:4), .False. = DLSODE for all tracers
+  exact_sol = .True.
 
   !! Haze parameters for the integration module
   r_mon = 1e-7_dp ! [cm]

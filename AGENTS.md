@@ -59,7 +59,7 @@ cgs inside the modules, SI at the interface for T, p and gravity.
 | `q(3)` | precursor mass / mass of gas | g g-1 |
 | `q(4)` | activated precursor mass / mass of gas | g g-1 |
 
-The order is the same in `q` of the host and in the test program. `y` in the solver has only `q(1)`.
+The order is the same in `q` of the host and in the test program. `y` in the solver has only `q(1)`, or all four with `exact_sol = .False.`
 
 All tracers are per gas mass, so they are transported as they are and are conserved when `mu` varies. Do not use N/n_gas.
 
@@ -97,7 +97,7 @@ drho_h/dt = (q4/tau_form)*rho - rho_h/tau_loss
 
 K_coag and K_coal are negative. The loss terms with `tau_loss` apply only at p > p_deep. Collisions do not change rho_h.
 
-The equations for q3, q4 and rho_h are linear and do not depend on N, so they have an exact solution (`exact_mass`). Only N is integrated. `Prod_in` and the timescales must be constant within a call.
+The equations for q3, q4 and rho_h are linear and do not depend on N, so they have an exact solution (`exact_mass`). Only N is integrated. With `exact_sol = .False.` DLSODE integrates all four tracers. `Prod_in` and the timescales must be constant within a call.
 
 In steady state, and if transport is slower than the precursor timescales, a fraction 1/((1 + tau_act/tau_decay)(1 + tau_form/tau_decay)) of the precursor mass becomes haze.
 
@@ -123,9 +123,9 @@ Details that are easy to break:
 
 | Item | Setting |
 |---|---|
-| Solver | `q(1)`: DLSODE, `mf = 22` (stiff, internal finite difference Jacobian). `q(2)`-`q(4)`: exact solution |
-| Relative tolerance | 1e-5 |
-| Absolute tolerance | 1e-7 g-1 |
+| Solver | `q(1)`: DLSODE, `mf = 22` (stiff, internal finite difference Jacobian). `q(2)`-`q(4)`: exact solution, or DLSODE with `exact_sol = .False.` |
+| Relative tolerance | 1e-5, or 1e-3 with `exact_sol = .False.` |
+| Absolute tolerance | `q(1)`: 1e-7 g-1. Others, if integrated: 1e-30 |
 | Tracer floor | `q0_floor` = 1e-7 g-1 for `q(1)`, `tracer_floor` = 1e-30 for the others |
 | No settling below | `q(2)` = 2e-30, N = 1e-20 cm-3 or rho_h = 1e-40 g cm-3 |
 | No opacity below | N = 1e-10 cm-3 |
@@ -141,9 +141,10 @@ Rules:
 2. **Keep the rates smooth.** A switch or a hard limit in `RHS_mom` makes the Jacobian poor and the solver slow. Use `smootherstep` or a taper. The `p_deep` switch is fine, as p is constant within a call.
 3. **Keep the tracer floor at 1e-30.** A floor of 1e-37 (as in mini_cloud) made example 2 1.6-2.4 times slower and changed N by 1-1.4%, by a different amount in each run. Keep `q0_floor` above `tracer_floor`/`m_mon`, so that layers without haze have the monomer mass.
 4. **Thread safety.** Module variables that change per layer must be `threadprivate`. `xsetf` is called once, in a critical section. Compile every file with the same OpenMP flag.
-5. **Keep the relative tolerance at 1e-5.** With 1e-3 the largest error of N in example 2 is 4%, with 1e-5 it is 0.3%.
+5. **Keep the relative tolerance at 1e-5 for the exact solution.** With 1e-3 the largest error of N in example 2 is 4%, with 1e-5 it is 0.3%.
 6. **Equal timescales.** `exp_int` and `exact_mass` must work for equal loss rates, as `tau_act` = `tau_form` in the test cases.
-7. `opac_mie` reads the n,k tables again if the species or wavelengths change.
+7. **The exact solution needs a haze mass that does not depend on N or size.** If condensation, evaporation or a size dependent loss is added, integrate number and mass together: use `exact_sol = .False.` and add the terms to `RHS_mom`.
+8. `opac_mie` reads the n,k tables again if the species or wavelengths change.
 
 ## 6. Coding style
 
@@ -191,6 +192,7 @@ To add a haze species for the opacity, add the n,k table to `nk_tables/` and a c
 | Check | Expect |
 |---|---|
 | `make debug`, both examples, about 500 steps | no traps |
+| `exact_sol = .False.`, example 2 | N within about 2%, haze mass within 0.1% |
 | Default test cases | `Incomplete integrations: 0`, no NaN |
 | Change meant to have no effect | byte-identical output, or within rounding (about 1e-9) |
 | Run time of example 2 | about 30 s on 8 threads, report any change |
